@@ -1,0 +1,1066 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hdevelop file_version="1.2" halcon_version="26.11.0.0">
+<procedure name="main">
+<interface/>
+<body>
+<c>* ==============================================================================</c>
+<c>* Card Inspection Pipeline (MVTec HALCON 26.11)</c>
+<c>* Mirrors the Python Card Inspection Application:</c>
+<c>*   1. Coarse-to-fine Anisotropic Shape Matching &amp; Alignment</c>
+<c>*   2. YUV Linear Color Correction (Master matched to Sample) + Optical Flow</c>
+<c>*   3. Direct Gray Difference &amp; CIELAB Delta E Computation</c>
+<c>*   4. Master Edge Masking (11.5x11.5 Octagon + Dilation + 4 px Card Margin)</c>
+<c>*   5. Normal Print Diff (1 px edge-jitter tolerance + Auto MAD Threshold)</c>
+<c>*   6. Low-Contrast Scaled Deviation (Separate BF [12..85] vs Dome [0..50])</c>
+<c>*   7. V5 Circular Contrast, Morph Top/Black-Hat, Roller Streaks &amp; Ink Residue</c>
+<c>*   8. BF Noise-Robust CNR Validation, Per-Side Border Split &amp; Rect Merging</c>
+<c>* ==============================================================================</c>
+<c>*</c>
+<c>* --- User Input Paths &amp; Lighting Mode ---</c>
+<l>MasterImagePath := 'Testing/MasterImage/Master.bmp'</l>
+<l>SampleImagePath := 'Testing/SampleImage/Sample.bmp'</l>
+<l>IsBrightField := false</l>
+<c>*</c>
+<c>* --- Core Parameters (matching InspectionParameters defaults) ---</c>
+<l>EnableOpticalFlow := true</l>
+<l>EnableEdgeMasking := true</l>
+<l>MatchingConfidenceMin := 0.42</l>
+<l>CardBorderMarginPx := 4</l>
+<l>BaseEdgeKernel := 5.5</l>
+<l>EdgeDeviationThreshold := 35.0</l>
+<l>EdgeMaskDilation := 2</l>
+<l>DeviationFilterSize := 5</l>
+<l>AutoChipMask := false</l>
+<c>*</c>
+<c>* --- Normal Print &amp; Low-Contrast Thresholds ---</c>
+<l>AutoNormalContrast := true</l>
+<l>ManualNormalPrintContrast := 60</l>
+<l>LowContrastThreshold := 80</l>
+<l>DomeScaleMin := 0.0</l>
+<l>DomeScaleMax := 50.0</l>
+<l>BFScaleMin := 12.0</l>
+<l>BFScaleMax := 85.0</l>
+<c>*</c>
+<c>* --- Detector Toggles &amp; Validation ---</c>
+<l>EnableDeviationDetector := true</l>
+<l>EnableCircularContrast := true</l>
+<l>EnableRollerDetector := true</l>
+<l>EnableResidueDetector := true</l>
+<l>MinDefectArea := 4</l>
+<l>LightContrastThreshold := 6.5</l>
+<l>DarkContrastThreshold := 6.5</l>
+<l>MinCNRDome := 2.8</l>
+<l>MinCNRBF := 3.2</l>
+<l>RectMergeDilation := 21</l>
+<c>*</c>
+<c>* --- 1. Read &amp; Normalize Master and Sample to 3-Channel Byte RGB ---</c>
+<l>read_image (MasterRaw, MasterImagePath)</l>
+<l>read_image (SampleRaw, SampleImagePath)</l>
+<l>count_channels (MasterRaw, MCh)</l>
+<l>if (MCh == 1)</l>
+<l>    compose3 (MasterRaw, MasterRaw, MasterRaw, MasterRGB)</l>
+<l>elseif (MCh &gt; 3)</l>
+<l>    access_channel (MasterRaw, MR, 1)</l>
+<l>    access_channel (MasterRaw, MG, 2)</l>
+<l>    access_channel (MasterRaw, MB, 3)</l>
+<l>    compose3 (MR, MG, MB, MasterRGB)</l>
+<l>else</l>
+<l>    copy_image (MasterRaw, MasterRGB)</l>
+<l>endif</l>
+<l>count_channels (SampleRaw, SCh)</l>
+<l>if (SCh == 1)</l>
+<l>    compose3 (SampleRaw, SampleRaw, SampleRaw, SampleRGB)</l>
+<l>elseif (SCh &gt; 3)</l>
+<l>    access_channel (SampleRaw, SR, 1)</l>
+<l>    access_channel (SampleRaw, SG, 2)</l>
+<l>    access_channel (SampleRaw, SB, 3)</l>
+<l>    compose3 (SR, SG, SB, SampleRGB)</l>
+<l>else</l>
+<l>    copy_image (SampleRaw, SampleRGB)</l>
+<l>endif</l>
+<c>*</c>
+<c>* --- 2. Coarse-to-Fine Anisotropic Shape Matching &amp; Alignment ---</c>
+<l>rgb1_to_gray (MasterRGB, MasterGray)</l>
+<l>rgb1_to_gray (SampleRGB, SampleGray)</l>
+<l>zoom_image_factor (MasterGray, MasterQ, 0.2, 0.2, 'constant')</l>
+<l>zoom_image_factor (SampleGray, SampleQ, 0.2, 0.2, 'constant')</l>
+<l>get_image_size (SampleQ, SQW, SQH)</l>
+<c>*</c>
+<l>BestScore := -1.0</l>
+<l>BestDeg := 0</l>
+<l>BestRow := 0.0</l>
+<l>BestCol := 0.0</l>
+<l>BestAngle := 0.0</l>
+<l>BestScaleR := 1.0</l>
+<l>BestScaleC := 1.0</l>
+<l>RotAngles := [0, 90, 180, 270]</l>
+<l>for RotIdx := 0 to 3 by 1</l>
+<l>    Deg := RotAngles[RotIdx]</l>
+<l>    if (Deg == 0)</l>
+<l>        copy_image (MasterQ, MasterQRot)</l>
+<l>    else</l>
+<l>        rotate_image (MasterQ, MasterQRot, Deg, 'constant')</l>
+<l>    endif</l>
+<l>    create_aniso_shape_model (MasterQRot, 4, rad(-12), rad(24), 'auto', 0.85, 1.15, 'auto', 0.85, 1.15, 'auto', 'auto', 'use_polarity', [15, 35, 10], 6, ModelID)</l>
+<l>    find_aniso_shape_model (SampleQ, ModelID, rad(-12), rad(24), 0.85, 1.15, 0.85, 1.15, 0.25, 1, 0.5, 'least_squares', 0, 0.8, RowQ, ColQ, AngleQ, ScaleRQ, ScaleCQ, ScoreQ)</l>
+<l>    clear_shape_model (ModelID)</l>
+<l>    if (|ScoreQ| &gt; 0)</l>
+<l>        if (ScoreQ[0] &gt; BestScore)</l>
+<l>            BestScore := ScoreQ[0]</l>
+<l>            BestDeg := Deg</l>
+<l>            BestRow := RowQ[0] * 5.0</l>
+<l>            BestCol := ColQ[0] * 5.0</l>
+<l>            BestAngle := AngleQ[0]</l>
+<l>            BestScaleR := ScaleRQ[0]</l>
+<l>            BestScaleC := ScaleCQ[0]</l>
+<l>        endif</l>
+<l>    endif</l>
+<l>endfor</l>
+<l>if (BestScore &lt; MatchingConfidenceMin)</l>
+<l>    throw (['Sample matching failed; best score = ', BestScore])</l>
+<l>endif</l>
+<c>*</c>
+<c>* Fine pose refinement at 0.5x around matched ROI</c>
+<l>if (BestDeg == 0)</l>
+<l>    copy_image (MasterRGB, MasterRot)</l>
+<l>else</l>
+<l>    rotate_image (MasterRGB, MasterRot, BestDeg, 'constant')</l>
+<l>endif</l>
+<l>get_image_size (MasterRot, MRW, MRH)</l>
+<l>get_image_size (SampleRGB, SFW, SFH)</l>
+<l>Pad := 140</l>
+<l>R0 := max([0, int(BestRow - (MRH * BestScaleR) / 2.0 - Pad)])</l>
+<l>C0 := max([0, int(BestCol - (MRW * BestScaleC) / 2.0 - Pad)])</l>
+<l>R1 := min([SFH - 1, int(BestRow + (MRH * BestScaleR) / 2.0 + Pad)])</l>
+<l>C1 := min([SFW - 1, int(BestCol + (MRW * BestScaleC) / 2.0 + Pad)])</l>
+<l>crop_part (SampleRGB, SCrop, R0, C0, max([1, C1 - C0 + 1]), max([1, R1 - R0 + 1]))</l>
+<l>rgb1_to_gray (SCrop, SCropGray)</l>
+<l>rgb1_to_gray (MasterRot, MasterRotGray)</l>
+<l>zoom_image_factor (SCropGray, SCropH, 0.5, 0.5, 'constant')</l>
+<l>zoom_image_factor (MasterRotGray, MRHImg, 0.5, 0.5, 'constant')</l>
+<l>create_aniso_shape_model (MRHImg, 4, BestAngle - rad(4), rad(8), 'auto', max([0.75, BestScaleR - 0.06]), BestScaleR + 0.06, 'auto', max([0.75, BestScaleC - 0.06]), BestScaleC + 0.06, 'auto', 'auto', 'use_polarity', [15, 35, 10], 6, FineModelID)</l>
+<l>find_aniso_shape_model (SCropH, FineModelID, BestAngle - rad(4), rad(8), max([0.75, BestScaleR - 0.06]), BestScaleR + 0.06, max([0.75, BestScaleC - 0.06]), BestScaleC + 0.06, 0.15, 1, 0.5, 'least_squares', 0, 0.8, RR, CC, AA, SRR, SCC, FineScore)</l>
+<l>clear_shape_model (FineModelID)</l>
+<l>if (|RR| &gt; 0)</l>
+<l>    RRef := RR[0] * 2.0 + R0</l>
+<l>    CRef := CC[0] * 2.0 + C0</l>
+<l>    AngRef := AA[0]</l>
+<l>    SRRef := SRR[0]</l>
+<l>    SCRef := SCC[0]</l>
+<l>else</l>
+<l>    RRef := BestRow</l>
+<l>    CRef := BestCol</l>
+<l>    AngRef := BestAngle</l>
+<l>    SRRef := BestScaleR</l>
+<l>    SCRef := BestScaleC</l>
+<l>endif</l>
+<l>vector_angle_to_rigid (MRH / 2.0, MRW / 2.0, 0.0, RRef, CRef, AngRef, HomM2S)</l>
+<l>hom_mat2d_scale (HomM2S, SRRef, SCRef, RRef, CRef, HomM2SScaled)</l>
+<l>hom_mat2d_invert (HomM2SScaled, HomS2M)</l>
+<l>affine_trans_image_size (SampleRGB, SampleUpright, HomS2M, 'bilinear', MRW, MRH)</l>
+<l>if (BestDeg == 0)</l>
+<l>    copy_image (SampleUpright, SampleAffined)</l>
+<l>else</l>
+<l>    rotate_image (SampleUpright, SampleAffined, -BestDeg, 'constant')</l>
+<l>endif</l>
+<c>*</c>
+<c>* --- 3. YUV Linear Color Correction (Master -&gt; Sample) + Optical Flow ---</c>
+<l>color_correction_linear (SampleAffined, MasterRGB, CCMaster, 100.0, 100.0)</l>
+<l>if (EnableOpticalFlow)</l>
+<l>    rgb1_to_gray (CCMaster, MasFlowGray)</l>
+<l>    rgb1_to_gray (SampleAffined, SampFlowGray)</l>
+<l>    optical_flow_mg (SampFlowGray, MasFlowGray, VectorField, 'fdrig', 2.5, 2.0, 180, 15, ['warp_zoom_factor', 'warp_levels', 'warp_last_level', 'mg_solver', 'mg_cycle_type', 'mg_levels', 'mg_cycles', 'mg_pre_relax', 'mg_post_relax', 'mg_inner_iter'], [0.5, 0, 2, 'multigrid', 'v', 0, 1, 1, 1, 1])</l>
+<l>    decompose3 (CCMaster, Ch1, Ch2, Ch3)</l>
+<l>    unwarp_image_vector_field (Ch1, VectorField, U1)</l>
+<l>    unwarp_image_vector_field (Ch2, VectorField, U2)</l>
+<l>    unwarp_image_vector_field (Ch3, VectorField, U3)</l>
+<l>    compose3 (U1, U2, U3, CCAffinedMaster)</l>
+<l>else</l>
+<l>    copy_image (CCMaster, CCAffinedMaster)</l>
+<l>endif</l>
+<c>*</c>
+<c>* --- 4. Direct Gray Difference &amp; CIELAB Delta E Maps ---</c>
+<l>get_image_size (SampleAffined, W, H)</l>
+<l>rgb1_to_gray (SampleAffined, SampGray)</l>
+<l>rgb1_to_gray (CCAffinedMaster, MasGray)</l>
+<l>convert_image_type (SampGray, SReal, 'real')</l>
+<l>convert_image_type (MasGray, MReal, 'real')</l>
+<l>sub_image (SReal, MReal, GrayDiffSigned, 1.0, 0.0)</l>
+<l>abs_image (GrayDiffSigned, NormalDiffImg)</l>
+<c>*</c>
+<l>convert_image_type (SampleAffined, SRealRGB, 'real')</l>
+<l>scale_image (SRealRGB, SNormRGB, 1.0 / 255.0, 0.0)</l>
+<l>convert_image_type (CCAffinedMaster, MRealRGB, 'real')</l>
+<l>scale_image (MRealRGB, MNormRGB, 1.0 / 255.0, 0.0)</l>
+<l>decompose3 (SNormRGB, SRn, SGn, SBn)</l>
+<l>decompose3 (MNormRGB, MRn, MGn, MBn)</l>
+<l>trans_from_rgb (SRn, SGn, SBn, SLab, ALab, BLab, 'cielab')</l>
+<l>trans_from_rgb (MRn, MGn, MBn, MLab, MALab, MBLab, 'cielab')</l>
+<l>sub_image (SLab, MLab, DL, 1.0, 0.0)</l>
+<l>sub_image (ALab, MALab, DA, 1.0, 0.0)</l>
+<l>sub_image (BLab, MBLab, DB, 1.0, 0.0)</l>
+<l>mult_image (DL, DL, DL2, 1.0, 0.0)</l>
+<l>mult_image (DA, DA, DA2, 1.0, 0.0)</l>
+<l>mult_image (DB, DB, DB2, 1.0, 0.0)</l>
+<l>add_image (DL2, DA2, D12, 1.0, 0.0)</l>
+<l>add_image (D12, DB2, DESq, 1.0, 0.0)</l>
+<l>sqrt_image (DESq, DeltaEMap)</l>
+<c>*</c>
+<c>* --- 5. Edge Mask &amp; Card Interior ROI ---</c>
+<l>build_edge_and_flat_masks (SampleAffined, CCAffinedMaster, FlatClean, EdgeDisplay, MDevGray, CardInterior, ChipMask, IsBrightField, EnableEdgeMasking, CardBorderMarginPx, EdgeMaskDilation, BaseEdgeKernel, EdgeDeviationThreshold, DeviationFilterSize, AutoChipMask)</l>
+<c>*</c>
+<c>* --- 6. Precompute Detector Maps (Bilateral, Deviation, V5, Morph, Streaks, Residue) ---</c>
+<l>KDev := max([3, DeviationFilterSize])</l>
+<l>if (KDev % 2 == 0)</l>
+<l>    KDev := KDev + 1</l>
+<l>endif</l>
+<l>if (IsBrightField)</l>
+<l>    BilRange := 18</l>
+<l>    ScaleMin := BFScaleMin</l>
+<l>    ScaleMax := max([BFScaleMin + 1.0, BFScaleMax])</l>
+<l>else</l>
+<l>    BilRange := 20</l>
+<l>    ScaleMin := DomeScaleMin</l>
+<l>    ScaleMax := max([DomeScaleMin + 1.0, DomeScaleMax])</l>
+<l>endif</l>
+<l>bilateral_filter (SampleAffined, SampleAffined, SampBil, 5, BilRange, [], [])</l>
+<l>deviation_image (SampBil, SampBilDev, KDev, KDev)</l>
+<l>rgb1_to_gray (SampBilDev, SDevGray)</l>
+<l>convert_image_type (SDevGray, SDevReal, 'real')</l>
+<l>convert_image_type (MDevGray, MDevReal, 'real')</l>
+<l>scale_image (SReal, ZeroReal, 0.0, 0.0)</l>
+<c>*</c>
+<c>* Net sample deviation excess above CC-Master deviation -&gt; scale_image_range (separate BF vs Dome)</c>
+<l>sub_image (SDevReal, MDevReal, DevNetRaw, 1.0, 0.0)</l>
+<l>max_image (DevNetRaw, ZeroReal, DevDiffReal)</l>
+<l>scale_image_range (DevDiffReal, DevScaledReal, ScaleMin, ScaleMax)</l>
+<l>convert_image_type (DevScaledReal, DevScaledByte, 'byte')</l>
+<c>*</c>
+<c>* Normal Print Diff evaluation map (1 px tolerance on sharp Master edges only)</c>
+<l>copy_image (NormalDiffImg, NormalDiffEval)</l>
+<l>threshold (MDevReal, MSharpEdges, 22.0, 1.0e6)</l>
+<l>area_center (MSharpEdges, SharpArea, SharpR, SharpC)</l>
+<l>if (|SharpArea| &gt; 0 and sum(SharpArea) &gt; 0)</l>
+<l>    gray_dilation_rect (MReal, MMax3, 3, 3)</l>
+<l>    gray_erosion_rect (MReal, MMin3, 3, 3)</l>
+<l>    sub_image (SReal, MMax3, PosExcImg, 1.0, 0.0)</l>
+<l>    sub_image (MMin3, SReal, NegExcImg, 1.0, 0.0)</l>
+<l>    max_image (PosExcImg, NegExcImg, EdgeExc1)</l>
+<l>    max_image (EdgeExc1, ZeroReal, EdgeTolDiff)</l>
+<l>    reduce_domain (EdgeTolDiff, MSharpEdges, EdgeTolRed)</l>
+<l>    overpaint_gray (NormalDiffEval, EdgeTolRed)</l>
+<l>endif</l>
+<c>*</c>
+<c>* Normal Print Contrast (Auto MAD or Manual)</c>
+<l>difference (CardInterior, ChipMask, NormROI)</l>
+<l>if (AutoNormalContrast)</l>
+<l>    compute_auto_normal_contrast (NormalDiffEval, NormROI, IsBrightField, NormalPrintContrast)</l>
+<l>else</l>
+<l>    NormalPrintContrast := ManualNormalPrintContrast</l>
+<l>endif</l>
+<c>*</c>
+<c>* Low-Contrast sensitivity factor for secondary detectors (0..255 -&gt; 0.55..2.40)</c>
+<l>if (LowContrastThreshold &lt;= 80)</l>
+<l>    Sens := 0.55 + (real(LowContrastThreshold) / 80.0) * 0.45</l>
+<l>else</l>
+<l>    Sens := 1.0 + ((real(LowContrastThreshold) - 80.0) / 175.0) * 1.40</l>
+<l>endif</l>
+<c>*</c>
+<c>* --- 7. Run Defect Detectors ---</c>
+<c>* 7a. Normal Print Diff (whole card interior)</c>
+<l>gen_empty_region (NormPrintReg)</l>
+<l>threshold (NormalDiffEval, NormRaw, real(NormalPrintContrast), 255.0)</l>
+<l>intersection (NormRaw, NormROI, NormRawROI)</l>
+<l>opening_circle (NormRawROI, NormClean, 1.5)</l>
+<l>connection (NormClean, NormConn)</l>
+<l>select_shape (NormConn, NormSel, 'area', 'and', max([9, MinDefectArea]), 1.0e9)</l>
+<l>count_obj (NormSel, NormCnt)</l>
+<l>if (NormCnt &gt; 0)</l>
+<l>    union1 (NormSel, NormPrintReg)</l>
+<l>endif</l>
+<c>*</c>
+<c>* 7b. Low-Contrast Scaled Deviation Detector (strictly inside FlatClean)</c>
+<l>gen_empty_region (DevReg)</l>
+<l>if (EnableDeviationDetector)</l>
+<l>    threshold (DevScaledByte, DevRaw, real(LowContrastThreshold), 255.0)</l>
+<l>    intersection (DevRaw, FlatClean, DevROI)</l>
+<l>    closing_circle (DevROI, DevCl, 1.5)</l>
+<l>    intersection (DevCl, FlatClean, DevROI)</l>
+<l>    if (IsBrightField)</l>
+<l>        DevMinA := max([MinDefectArea, 5])</l>
+<l>    else</l>
+<l>        DevMinA := max([MinDefectArea, 3])</l>
+<l>    endif</l>
+<l>    connection (DevROI, DevConn)</l>
+<l>    select_shape (DevConn, DevSel, 'area', 'and', DevMinA, 1.0e9)</l>
+<l>    count_obj (DevSel, DevCnt)</l>
+<l>    if (DevCnt &gt; 0)</l>
+<l>        union1 (DevSel, DevReg)</l>
+<l>    endif</l>
+<l>endif</l>
+<c>*</c>
+<c>* 7c. V5 Circular Contrast + Morphological Top-Hat / Black-Hat (Ink Bubbles &amp; Dots)</c>
+<l>gen_empty_region (CircReg)</l>
+<l>if (EnableCircularContrast)</l>
+<l>    if (EnableEdgeMasking)</l>
+<l>        copy_obj (FlatClean, V5ROI, 1, 1)</l>
+<l>    else</l>
+<l>        threshold (MDevReal, MSharpV5, 24.0, 1.0e6)</l>
+<l>        dilation_rectangle1 (MSharpV5, MSharpV5Dil, 5, 5)</l>
+<l>        difference (FlatClean, MSharpV5Dil, V5ROI)</l>
+<l>    endif</l>
+<l>    if (IsBrightField)</l>
+<l>        binomial_filter (SampGray, SampV5, 3, 3)</l>
+<l>        rgb1_to_gray (SampBil, SMorphGray)</l>
+<l>        KDilM := 5</l>
+<l>        ScaleM := 1.35</l>
+<l>    else</l>
+<l>        copy_image (SampGray, SampV5)</l>
+<l>        copy_image (SampGray, SMorphGray)</l>
+<l>        KDilM := 3</l>
+<l>        ScaleM := 1.25</l>
+<l>    endif</l>
+<l>    convert_image_type (SampV5, ImgConv, 'real')</l>
+<l>    hom_mat2d_identity (HomID)</l>
+<l>    derivate_gauss (ImgConv, CenterR3, 1.0, 'none')</l>
+<l>    scale_image (ZeroReal, MinB, 0.0, 1.0e6)</l>
+<l>    copy_image (MinB, SecB)</l>
+<l>    copy_image (MinB, MinD)</l>
+<l>    copy_image (MinB, SecD)</l>
+<l>    for DirI := 0 to 7 by 1</l>
+<l>        Th := DirI * rad(45)</l>
+<l>        DR := round(3.0 * sin(Th))</l>
+<l>        DC := round(3.0 * cos(Th))</l>
+<l>        hom_mat2d_translate (HomID, DR, DC, HomShift)</l>
+<l>        affine_trans_image_size (CenterR3, Flank, HomShift, 'constant', W, H)</l>
+<l>        sub_image (CenterR3, Flank, Bright, 1.0, 0.0)</l>
+<l>        scale_image (Bright, Dark, -1.0, 0.0)</l>
+<l>        max_image (MinB, Bright, MaxMB)</l>
+<l>        min_image (SecB, MaxMB, SecB)</l>
+<l>        min_image (MinB, Bright, MinB)</l>
+<l>        max_image (MinD, Dark, MaxMD)</l>
+<l>        min_image (SecD, MaxMD, SecD)</l>
+<l>        min_image (MinD, Dark, MinD)</l>
+<l>    endfor</l>
+<l>    max_image (SecB, ZeroReal, SB3)</l>
+<l>    max_image (SecD, ZeroReal, SD3)</l>
+<l>    max_image (SB3, SD3, V5R3)</l>
+<l>    intensity (V5ROI, V5R3, R3Mean, R3Std)</l>
+<l>    if (IsBrightField)</l>
+<l>        V5Scale := Sens * max([1.24, (R3Mean + 2.8 * R3Std) / 13.0])</l>
+<l>        V5MinA := max([MinDefectArea, 8])</l>
+<l>    else</l>
+<l>        V5Scale := Sens * 0.78</l>
+<l>        V5MinA := max([MinDefectArea, 4])</l>
+<l>    endif</l>
+<l>    threshold (V5R3, V5Sharp, 18.0 * V5Scale, 1.0e10)</l>
+<l>    intersection (V5Sharp, V5ROI, V5SharpROI)</l>
+<l>    connection (V5SharpROI, V5Conn)</l>
+<l>    select_shape (V5Conn, V5Sel, 'area', 'and', V5MinA, 1.0e9)</l>
+<c>    * Morphological Top-Hat / Black-Hat</c>
+<l>    convert_image_type (SMorphGray, SMorphReal, 'real')</l>
+<l>    gray_opening_shape (SMorphGray, SOpen, 9.5, 9.5, 'octagon')</l>
+<l>    gray_closing_shape (SMorphGray, SClose, 9.5, 9.5, 'octagon')</l>
+<l>    gray_opening_shape (MasGray, MOpen, 9.5, 9.5, 'octagon')</l>
+<l>    gray_closing_shape (MasGray, MClose, 9.5, 9.5, 'octagon')</l>
+<l>    convert_image_type (SOpen, SOpenR, 'real')</l>
+<l>    convert_image_type (SClose, SCloseR, 'real')</l>
+<l>    convert_image_type (MOpen, MOpenR, 'real')</l>
+<l>    convert_image_type (MClose, MCloseR, 'real')</l>
+<l>    sub_image (SMorphReal, SOpenR, ThS, 1.0, 0.0)</l>
+<l>    sub_image (MReal, MOpenR, ThMRaw, 1.0, 0.0)</l>
+<l>    gray_dilation_rect (ThMRaw, ThM, KDilM, KDilM)</l>
+<l>    sub_image (SCloseR, SMorphReal, BhS, 1.0, 0.0)</l>
+<l>    sub_image (MCloseR, MReal, BhMRaw, 1.0, 0.0)</l>
+<l>    gray_dilation_rect (BhMRaw, BhM, KDilM, KDilM)</l>
+<l>    scale_image (ThM, ThMScaled, ScaleM, 0.0)</l>
+<l>    scale_image (BhM, BhMScaled, ScaleM, 0.0)</l>
+<l>    sub_image (ThS, ThMScaled, ThNetRaw, 1.0, 0.0)</l>
+<l>    sub_image (BhS, BhMScaled, BhNetRaw, 1.0, 0.0)</l>
+<l>    max_image (ThNetRaw, ZeroReal, ThNet)</l>
+<l>    max_image (BhNetRaw, ZeroReal, BhNet)</l>
+<l>    max_image (ThNet, BhNet, MorphAnom)</l>
+<l>    mean_image (MorphAnom, MorphBg, 51, 51)</l>
+<l>    sub_image (MorphAnom, MorphBg, MorphExc, 1.0, 0.0)</l>
+<l>    abs_image (MorphExc, MorphAbs)</l>
+<l>    mean_image (MorphAbs, MorphMAD, 51, 51)</l>
+<l>    if (IsBrightField)</l>
+<l>        MK := 5.0 * Sens</l>
+<l>        MFloor := 13.0 * Sens</l>
+<l>        MorphMinA := max([MinDefectArea, 6])</l>
+<l>    else</l>
+<l>        MK := 3.8 * Sens</l>
+<l>        MFloor := 15.0 * Sens</l>
+<l>        MorphMinA := max([MinDefectArea, 3])</l>
+<l>    endif</l>
+<l>    scale_image (MorphMAD, MorphThImg, MK, MFloor)</l>
+<l>    sub_image (MorphAnom, MorphThImg, MorphMargin, 1.0, 0.0)</l>
+<l>    threshold (MorphMargin, MorphRaw, 0.0, 1.0e6)</l>
+<l>    intersection (MorphRaw, FlatClean, MorphROI)</l>
+<l>    connection (MorphROI, MorphConn)</l>
+<l>    select_shape (MorphConn, MorphSel, 'area', 'and', MorphMinA, 1.0e9)</l>
+<l>    union2 (V5Sel, MorphSel, CircRawU)</l>
+<l>    count_obj (CircRawU, CircCnt)</l>
+<l>    if (CircCnt &gt; 0)</l>
+<l>        union1 (CircRawU, CircReg)</l>
+<l>    endif</l>
+<l>endif</l>
+<c>*</c>
+<c>* 7d. Directional 1D Roller / Transport Streak Detector (45x1 H, 1x45 V)</c>
+<l>gen_empty_region (RollerReg)</l>
+<l>if (EnableEdgeMasking)</l>
+<l>    copy_obj (FlatClean, DirROI, 1, 1)</l>
+<l>else</l>
+<l>    threshold (MDevReal, MEdge1, 28.0, 1.0e6)</l>
+<l>    dilation_rectangle1 (MEdge1, MEdge1Dil, 3, 3)</l>
+<l>    difference (FlatClean, MEdge1Dil, DirROI)</l>
+<l>endif</l>
+<l>region_to_bin (DirROI, WeightBin, 1, 0, W, H)</l>
+<l>convert_image_type (WeightBin, WeightReal, 'real')</l>
+<l>scale_image (ZeroReal, EpsImg, 0.0, 1.0e-6)</l>
+<l>if (EnableRollerDetector)</l>
+<l>    for DirMode := 0 to 1 by 1</l>
+<l>        if (DirMode == 0)</l>
+<l>            BgW := 1</l>
+<l>            BgH := 15</l>
+<l>            KW := 45</l>
+<l>            KH := 1</l>
+<l>            CloseW := 41</l>
+<l>            CloseH := 3</l>
+<l>        else</l>
+<l>            BgW := 15</l>
+<l>            BgH := 1</l>
+<l>            KW := 1</l>
+<l>            KH := 45</l>
+<l>            CloseW := 3</l>
+<l>            CloseH := 41</l>
+<l>        endif</l>
+<l>        mean_image (SReal, SPerpBg, BgW, BgH)</l>
+<l>        mean_image (MReal, MPerpBg, BgW, BgH)</l>
+<l>        sub_image (SReal, SPerpBg, SPerp, 1.0, 0.0)</l>
+<l>        sub_image (MReal, MPerpBg, MPerp, 1.0, 0.0)</l>
+<l>        sub_image (SPerp, MPerp, DPerpRaw, 1.0, 0.0)</l>
+<l>        mult_image (DPerpRaw, WeightReal, DPerpW, 1.0, 0.0)</l>
+<l>        mean_image (DPerpW, AccDir, KW, KH)</l>
+<l>        mean_image (WeightReal, CovDir, KW, KH)</l>
+<l>        max_image (CovDir, EpsImg, CovDirSafe)</l>
+<l>        div_image (AccDir, CovDirSafe, RespDirSigned, 1.0, 0.0)</l>
+<l>        abs_image (RespDirSigned, RespDir)</l>
+<l>        intensity (DirROI, RespDir, RMeanD, RStdD)</l>
+<l>        if (IsBrightField)</l>
+<l>            RTh := max([2.0, (RMeanD + 2.6 * RStdD) * Sens])</l>
+<l>        else</l>
+<l>            RTh := max([1.2, (RMeanD + 2.6 * RStdD) * Sens])</l>
+<l>        endif</l>
+<l>        threshold (RespDir, RThReg, RTh, 1.0e6)</l>
+<l>        threshold (CovDir, RCovReg, 0.55, 1.0e6)</l>
+<l>        intersection (RThReg, RCovReg, RCand)</l>
+<l>        intersection (RCand, DirROI, RCandROI)</l>
+<l>        closing_rectangle1 (RCandROI, RClosed, CloseW, CloseH)</l>
+<l>        intersection (RClosed, FlatClean, RBridged)</l>
+<l>        connection (RBridged, RConn)</l>
+<l>        count_obj (RConn, RCount)</l>
+<l>        for RIdx := 1 to RCount by 1</l>
+<l>            select_obj (RConn, RObj, RIdx)</l>
+<l>            smallest_rectangle1 (RObj, RR1, RC1, RR2, RC2)</l>
+<l>            if (DirMode == 0)</l>
+<l>                LenR := RC2 - RC1 + 1</l>
+<l>                ShortR := RR2 - RR1 + 1</l>
+<l>            else</l>
+<l>                LenR := RR2 - RR1 + 1</l>
+<l>                ShortR := RC2 - RC1 + 1</l>
+<l>            endif</l>
+<l>            if (LenR &gt;= 30 and ShortR &lt;= 16 and LenR &gt;= 3.5 * ShortR)</l>
+<l>                union2 (RollerReg, RObj, RollerReg)</l>
+<l>            endif</l>
+<l>        endfor</l>
+<l>    endfor</l>
+<l>endif</l>
+<c>*</c>
+<c>* 7e. Ink Residue Patch Detector (61x61 illumination-normalized difference)</c>
+<l>gen_empty_region (ResidueReg)</l>
+<l>mean_image (SReal, SMean61, 61, 61)</l>
+<l>mean_image (MReal, MMean61, 61, 61)</l>
+<l>sub_image (SReal, SMean61, SHP, 1.0, 0.0)</l>
+<l>sub_image (MReal, MMean61, MHP, 1.0, 0.0)</l>
+<l>sub_image (SHP, MHP, HPDiffS, 1.0, 0.0)</l>
+<l>abs_image (HPDiffS, HPDiff)</l>
+<l>if (EnableResidueDetector)</l>
+<l>    mult_image (HPDiff, WeightReal, HPW, 1.0, 0.0)</l>
+<l>    mean_image (WeightReal, PCov, 15, 15)</l>
+<l>    mean_image (HPW, HPMean15, 15, 15)</l>
+<l>    max_image (PCov, EpsImg, PCovSafe)</l>
+<l>    div_image (HPMean15, PCovSafe, PResp, 1.0, 0.0)</l>
+<l>    intensity (FlatClean, PResp, PMean, PStd)</l>
+<l>    if (IsBrightField)</l>
+<l>        PTh := max([11.5, (PMean + 3.2 * PStd) * Sens])</l>
+<l>        ResMinA := max([90, MinDefectArea])</l>
+<l>    else</l>
+<l>        PTh := max([9.5, (PMean + 3.2 * PStd) * Sens])</l>
+<l>        ResMinA := max([120, MinDefectArea])</l>
+<l>    endif</l>
+<l>    threshold (PResp, PThReg, PTh, 1.0e6)</l>
+<l>    threshold (PCov, PCovReg, 0.80, 1.0e6)</l>
+<l>    intersection (PThReg, PCovReg, PCand)</l>
+<l>    intersection (PCand, FlatClean, PCandROI)</l>
+<l>    connection (PCandROI, ResConn)</l>
+<l>    select_shape (ResConn, ResSel, 'area', 'and', ResMinA, 1.0e9)</l>
+<l>    count_obj (ResSel, ResCnt)</l>
+<l>    if (ResCnt &gt; 0)</l>
+<l>        union1 (ResSel, ResidueReg)</l>
+<l>    endif</l>
+<l>endif</l>
+<c>*</c>
+<c>* --- 8. Consolidate, Validate (CNR/Contrast), Split Border Frame &amp; Merge Rectangles ---</c>
+<l>union2 (NormPrintReg, DevReg, U1Reg)</l>
+<l>union2 (U1Reg, CircReg, U2Reg)</l>
+<l>union2 (U2Reg, RollerReg, U3Reg)</l>
+<l>union2 (U3Reg, ResidueReg, MergedAll)</l>
+<l>closing_circle (MergedAll, ClosedAll, 1.5)</l>
+<l>connection (ClosedAll, Cands)</l>
+<l>count_obj (Cands, NCands)</l>
+<c>*</c>
+<l>gen_empty_region (ValidatedDefects)</l>
+<l>dilation_circle (ClosedAll, AllDefExcl, 1.5)</l>
+<l>if (IsBrightField)</l>
+<l>    MinCNR := MinCNRBF * (0.85 + 0.15 * Sens)</l>
+<l>    BFBoost := 1.12</l>
+<l>else</l>
+<l>    MinCNR := MinCNRDome * (0.85 + 0.15 * Sens)</l>
+<l>    BFBoost := 1.0</l>
+<l>endif</l>
+<c>*</c>
+<l>for CIdx := 1 to NCands by 1</l>
+<l>    select_obj (Cands, CandObj, CIdx)</l>
+<l>    area_center (CandObj, AreaV, CR, CC)</l>
+<l>    if (AreaV &lt;= 0)</l>
+<l>        continue</l>
+<l>    endif</l>
+<l>    dilation_circle (CandObj, OuterRing, 20.5)</l>
+<l>    dilation_circle (CandObj, GuardRing, 5.5)</l>
+<l>    difference (OuterRing, GuardRing, RingRaw)</l>
+<l>    difference (RingRaw, AllDefExcl, RingExcl)</l>
+<l>    intersection (RingExcl, FlatClean, BgRing)</l>
+<l>    area_center (BgRing, BgArea, BgR, BgC)</l>
+<l>    if (|BgArea| == 0 or BgArea &lt; 20)</l>
+<l>        intersection (RingRaw, CardInterior, BgRing)</l>
+<l>    endif</l>
+<l>    intensity (CandObj, SReal, SDm, SDs)</l>
+<l>    intensity (BgRing, SReal, SBm, SBs)</l>
+<l>    intensity (CandObj, MReal, MDm, MDs)</l>
+<l>    intensity (BgRing, MReal, MBm, MBs)</l>
+<l>    SignedExcess := (SDm - SBm) - (MDm - MBm)</l>
+<l>    NetContrast := abs(SignedExcess)</l>
+<l>    RawCNR := NetContrast / (SBs + 1.5)</l>
+<l>    if (AreaV &lt; 20)</l>
+<l>        Pct := 0</l>
+<l>    else</l>
+<l>        Pct := 5</l>
+<l>    endif</l>
+<l>    min_max_gray (CandObj, SReal, Pct, SLo, SHi, SRng)</l>
+<l>    min_max_gray (CandObj, MReal, Pct, MLo, MHi, MRng)</l>
+<l>    PosExc := max([0.0, (SHi - SBm) - max([0.0, MHi - MBm])])</l>
+<l>    NegExc := max([0.0, (SBm - SLo) - max([0.0, MBm - MLo])])</l>
+<l>    PeakExc := max([PosExc, NegExc])</l>
+<l>    PeakCNR := PeakExc / (SBs + 1.5)</l>
+<l>    BestRawCNR := max([RawCNR, PeakCNR])</l>
+<c>    *</c>
+<l>    intersection (CandObj, NormPrintReg, OvN)</l>
+<l>    area_center (OvN, NormOv, OvNR, OvNC)</l>
+<l>    intersection (CandObj, DevReg, OvD)</l>
+<l>    area_center (OvD, DevOv, OvDR, OvDC)</l>
+<l>    intersection (CandObj, RollerReg, OvR)</l>
+<l>    area_center (OvR, RolOv, OvRR, OvRC)</l>
+<l>    smallest_rectangle1 (CandObj, CR1, CC1, CR2, CC2)</l>
+<l>    CBW := CC2 - CC1 + 1</l>
+<l>    CBH := CR2 - CR1 + 1</l>
+<l>    MaxSide := max([CBW, CBH])</l>
+<l>    MinSide := min([CBW, CBH])</l>
+<l>    IsLine := ((MaxSide &gt;= 40 and MinSide &lt;= 32 and MaxSide &gt;= 4.0 * MinSide) or (RolOv &gt;= 10 and MaxSide &gt;= 30 and MinSide &lt;= 16 and MaxSide &gt;= 3.5 * MinSide) or (RolOv &gt; 0 and RolOv &gt;= 0.45 * AreaV and AreaV &gt;= 15 and MaxSide &gt;= 18))</l>
+<l>    Ok := 0</l>
+<l>    if (NormOv &gt;= max([9, MinDefectArea]))</l>
+<l>        intensity (CandObj, NormalDiffImg, NDMean, NDStd)</l>
+<l>        EffC := max([NetContrast, NDMean])</l>
+<l>        CandCNR := EffC / (SBs + 1.5)</l>
+<l>        if (AreaV &gt;= max([9, MinDefectArea]) and CandCNR &gt;= 1.4 and (NetContrast &gt;= 10.0 or AreaV &gt;= 35))</l>
+<l>            Ok := 1</l>
+<l>        endif</l>
+<l>    elseif (DevOv &gt;= max([1, MinDefectArea]))</l>
+<l>        intensity (CandObj, DevScaledByte, DVMean, DVStd)</l>
+<l>        min_max_gray (CandObj, DevScaledByte, 0, DVMin, DVMax, DVRng)</l>
+<l>        if (IsBrightField)</l>
+<l>            if (AreaV &gt;= max([5, MinDefectArea]) and ((BestRawCNR &gt;= 2.0 and (NetContrast &gt;= 7.0 or PeakExc &gt;= 12.0)) or (DVMax &gt;= max([85.0, real(LowContrastThreshold) + 15.0]) and (PeakExc &gt;= 10.0 or NetContrast &gt;= 6.0) and AreaV &gt;= 6) or AreaV &gt;= 60))</l>
+<l>                Ok := 1</l>
+<l>            endif</l>
+<l>        else</l>
+<l>            if (AreaV &gt;= max([1, MinDefectArea]) and (BestRawCNR &gt;= 1.4 or NetContrast &gt;= 5.0 or DVMean &gt;= 40.0))</l>
+<l>                Ok := 1</l>
+<l>            endif</l>
+<l>        endif</l>
+<l>    elseif (IsLine)</l>
+<l>        if (RolOv &gt;= 10)</l>
+<l>            if (RawCNR &gt;= 0.60 and NetContrast &gt;= 1.4 * Sens and AreaV &gt;= max([12, MinDefectArea]))</l>
+<l>                Ok := 1</l>
+<l>            endif</l>
+<l>        else</l>
+<l>            if (RawCNR &gt;= 1.1 and NetContrast &gt;= 2.0 * Sens and AreaV &gt;= max([15, MinDefectArea]))</l>
+<l>                Ok := 1</l>
+<l>            endif</l>
+<l>        endif</l>
+<l>    else</l>
+<l>        if (SignedExcess &gt;= 0.0)</l>
+<l>            PolTh := LightContrastThreshold</l>
+<l>        else</l>
+<l>            PolTh := DarkContrastThreshold</l>
+<l>        endif</l>
+<l>        if (AreaV &gt;= 90)</l>
+<l>            if (RawCNR &gt;= 2.0 and NetContrast &gt;= 9.0 * Sens)</l>
+<l>                Ok := 1</l>
+<l>            endif</l>
+<l>        else</l>
+<l>            if (RawCNR &gt;= MinCNR and NetContrast &gt;= PolTh * BFBoost * Sens and AreaV &gt;= max([MinDefectArea, 5]))</l>
+<l>                Ok := 1</l>
+<l>            endif</l>
+<l>        endif</l>
+<l>    endif</l>
+<l>    if (Ok == 1)</l>
+<l>        concat_obj (ValidatedDefects, CandObj, ValidatedDefects)</l>
+<l>    endif</l>
+<l>endfor</l>
+<c>*</c>
+<c>* --- 9. Merge Nearby Interior Rectangles (keeping Border Sides Independent) ---</c>
+<l>count_obj (ValidatedDefects, ValCount)</l>
+<l>gen_empty_region (DisplayRects)</l>
+<l>if (ValCount &gt; 0)</l>
+<l>    union1 (ValidatedDefects, ValUnion)</l>
+<l>    erosion_rectangle1 (CardInterior, InnerSafe, 41, 41)</l>
+<l>    difference (CardInterior, InnerSafe, BorderBand)</l>
+<l>    intersection (ValUnion, InnerSafe, InteriorDef)</l>
+<l>    intersection (ValUnion, BorderBand, BorderDef)</l>
+<l>    if (RectMergeDilation &gt; 1)</l>
+<l>        dilation_rectangle1 (InteriorDef, IntDil, RectMergeDilation, RectMergeDilation)</l>
+<l>        connection (IntDil, IntConn)</l>
+<l>        shape_trans (IntConn, IntRects, 'rectangle1')</l>
+<l>        concat_obj (DisplayRects, IntRects, DisplayRects)</l>
+<l>    else</l>
+<l>        connection (InteriorDef, IntConn)</l>
+<l>        shape_trans (IntConn, IntRects, 'rectangle1')</l>
+<l>        concat_obj (DisplayRects, IntRects, DisplayRects)</l>
+<l>    endif</l>
+<l>    split_border_frame (BorderDef, CardInterior, BorderSideRects)</l>
+<l>    concat_obj (DisplayRects, BorderSideRects, DisplayRects)</l>
+<l>endif</l>
+<c>*</c>
+<c>* --- 10. Display Final Results in HDevelop ---</c>
+<l>dev_update_off ()</l>
+<l>dev_close_window ()</l>
+<l>dev_open_window (0, 0, min([W, 1000]), min([H, 700]), 'black', WindowHandle)</l>
+<l>dev_set_part (0, 0, H - 1, W - 1)</l>
+<l>dev_display (SampleAffined)</l>
+<l>dev_set_draw ('margin')</l>
+<l>dev_set_line_width (2)</l>
+<l>dev_set_color ('green')</l>
+<l>dev_display (ValidatedDefects)</l>
+<l>dev_set_color ('red')</l>
+<l>dev_display (DisplayRects)</l>
+</body>
+<docu id="main">
+<parameters/>
+</docu>
+</procedure>
+<procedure name="scale_image_range">
+<interface>
+<io>
+<par name="Image" base_type="iconic" dimension="0"/>
+</io>
+<oo>
+<par name="ImageScaled" base_type="iconic" dimension="0"/>
+</oo>
+<ic>
+<par name="Min" base_type="ctrl" dimension="0"/>
+<par name="Max" base_type="ctrl" dimension="0"/>
+</ic>
+</interface>
+<body>
+<l>if (|Min| == 2)</l>
+<l>    LowerLimit := Min[1]</l>
+<l>    MinVal := Min[0]</l>
+<l>else</l>
+<l>    LowerLimit := 0.0</l>
+<l>    MinVal := Min</l>
+<l>endif</l>
+<l>if (|Max| == 2)</l>
+<l>    UpperLimit := Max[1]</l>
+<l>    MaxVal := Max[0]</l>
+<l>else</l>
+<l>    UpperLimit := 255.0</l>
+<l>    MaxVal := Max</l>
+<l>endif</l>
+<l>if (abs(MaxVal - MinVal) &gt;= 1.0e-6)</l>
+<l>    Mult := (UpperLimit - LowerLimit) / real(MaxVal - MinVal)</l>
+<l>    Add := -Mult * real(MinVal) + LowerLimit</l>
+<l>    scale_image (Image, ImageS, Mult, Add)</l>
+<l>else</l>
+<l>    copy_image (Image, ImageS)</l>
+<l>endif</l>
+<l>count_channels (ImageS, ChCnt)</l>
+<l>gen_empty_obj (ImageScaled)</l>
+<l>for C := 1 to ChCnt by 1</l>
+<l>    access_channel (ImageS, Ch, C)</l>
+<l>    min_max_gray (Ch, Ch, 0, Mn, Mx, Rg)</l>
+<l>    threshold (Ch, LowReg, min([Mn, LowerLimit]), LowerLimit)</l>
+<l>    threshold (Ch, UpReg, UpperLimit, max([UpperLimit, Mx]))</l>
+<l>    paint_region (LowReg, Ch, Ch1, LowerLimit, 'fill')</l>
+<l>    paint_region (UpReg, Ch1, Ch2, UpperLimit, 'fill')</l>
+<l>    if (C == 1)</l>
+<l>        copy_obj (Ch2, ImageScaled, 1, 1)</l>
+<l>    else</l>
+<l>        append_channel (ImageScaled, Ch2, ImageScaled)</l>
+<l>    endif</l>
+<l>endfor</l>
+<l>return ()</l>
+</body>
+<docu id="scale_image_range">
+<parameters>
+<parameter id="Image"/>
+<parameter id="ImageScaled"/>
+<parameter id="Max"/>
+<parameter id="Min"/>
+</parameters>
+</docu>
+</procedure>
+<procedure name="color_correction_linear">
+<interface>
+<io>
+<par name="ReferenceImage" base_type="iconic" dimension="0"/>
+<par name="TargetImage" base_type="iconic" dimension="0"/>
+</io>
+<oo>
+<par name="TargetCorrected" base_type="iconic" dimension="0"/>
+</oo>
+<ic>
+<par name="BrightnessPct" base_type="ctrl" dimension="0"/>
+<par name="ChromaPct" base_type="ctrl" dimension="0"/>
+</ic>
+</interface>
+<body>
+<l>convert_image_type (ReferenceImage, RefReal, 'real')</l>
+<l>scale_image (RefReal, RefNorm, 1.0 / 255.0, 0.0)</l>
+<l>convert_image_type (TargetImage, TarReal, 'real')</l>
+<l>scale_image (TarReal, TarNorm, 1.0 / 255.0, 0.0)</l>
+<l>decompose3 (RefNorm, MR, MG, MB)</l>
+<l>decompose3 (TarNorm, SR, SG, SB)</l>
+<l>trans_from_rgb (MR, MG, MB, MY, MU, MV, 'yuv')</l>
+<l>trans_from_rgb (SR, SG, SB, SY, SU, SV, 'yuv')</l>
+<c>*</c>
+<l>intensity (MY, MY, MYMean, MYDev)</l>
+<l>intensity (SY, SY, SYMean, SYDev)</l>
+<l>if (SYDev &gt; 1.0e-6)</l>
+<l>    ScaleY := MYDev / SYDev</l>
+<l>else</l>
+<l>    ScaleY := 1.0</l>
+<l>endif</l>
+<l>OffsetY := MYMean - SYMean * ScaleY</l>
+<l>scale_image (SY, ResY, ScaleY, OffsetY)</l>
+<c>*</c>
+<l>intensity (MU, MU, MUMean, MUDev)</l>
+<l>intensity (SU, SU, SUMean, SUDev)</l>
+<l>if (SUDev &gt; 1.0e-6)</l>
+<l>    ScaleU := MUDev / SUDev</l>
+<l>else</l>
+<l>    ScaleU := 1.0</l>
+<l>endif</l>
+<l>OffsetU := MUMean - SUMean * ScaleU</l>
+<l>scale_image (SU, ResU, ScaleU, OffsetU)</l>
+<c>*</c>
+<l>intensity (MV, MV, MVMean, MVDev)</l>
+<l>intensity (SV, SV, SVMean, SVDev)</l>
+<l>if (SVDev &gt; 1.0e-6)</l>
+<l>    ScaleV := MVDev / SVDev</l>
+<l>else</l>
+<l>    ScaleV := 1.0</l>
+<l>endif</l>
+<l>OffsetV := MVMean - SVMean * ScaleV</l>
+<l>scale_image (SV, ResV, ScaleV, OffsetV)</l>
+<c>*</c>
+<l>trans_to_rgb (ResY, ResU, ResV, OR, OG, OB, 'yuv')</l>
+<l>compose3 (OR, OG, OB, RGBNorm)</l>
+<l>scale_image (RGBNorm, RGB255, 255.0, 0.0)</l>
+<l>convert_image_type (RGB255, TargetCorrected, 'byte')</l>
+<l>return ()</l>
+</body>
+<docu id="color_correction_linear">
+<parameters>
+<parameter id="BrightnessPct"/>
+<parameter id="ChromaPct"/>
+<parameter id="ReferenceImage"/>
+<parameter id="TargetCorrected"/>
+<parameter id="TargetImage"/>
+</parameters>
+</docu>
+</procedure>
+<procedure name="detect_chip_mask">
+<interface>
+<io>
+<par name="MasterAffined" base_type="iconic" dimension="0"/>
+</io>
+<oo>
+<par name="ChipMask" base_type="iconic" dimension="0"/>
+</oo>
+</interface>
+<body>
+<l>rgb1_to_gray (MasterAffined, MGray)</l>
+<l>deviation_image (MGray, MDev, 11, 11)</l>
+<l>threshold (MDev, Hi, 55, 255)</l>
+<l>closing_rectangle1 (Hi, Closed, 21, 21)</l>
+<l>opening_rectangle1 (Closed, Opened, 45, 45)</l>
+<l>connection (Opened, Conn)</l>
+<l>select_shape (Conn, Cand, ['area', 'rectangularity', 'width', 'height'], 'and', [7000, 0.55, 70, 70], [160000, 1.0, 500, 500])</l>
+<l>count_obj (Cand, Cnt)</l>
+<l>if (Cnt &gt; 0)</l>
+<l>    area_center (Cand, Areas, Rs, Cs)</l>
+<l>    tuple_sort_index (Areas, Idx)</l>
+<l>    BestIdx := Idx[|Idx| - 1] + 1</l>
+<l>    select_obj (Cand, Sel, BestIdx)</l>
+<l>    shape_trans (Sel, Box, 'rectangle1')</l>
+<l>    dilation_rectangle1 (Box, ChipMask, 145, 145)</l>
+<l>else</l>
+<l>    gen_empty_region (ChipMask)</l>
+<l>endif</l>
+<l>return ()</l>
+</body>
+<docu id="detect_chip_mask">
+<parameters>
+<parameter id="ChipMask"/>
+<parameter id="MasterAffined"/>
+</parameters>
+</docu>
+</procedure>
+<procedure name="build_edge_and_flat_masks">
+<interface>
+<io>
+<par name="SampleAffined" base_type="iconic" dimension="0"/>
+<par name="CCAffMaster" base_type="iconic" dimension="0"/>
+</io>
+<oo>
+<par name="FlatClean" base_type="iconic" dimension="0"/>
+<par name="EdgeDisplay" base_type="iconic" dimension="0"/>
+<par name="MDevGray" base_type="iconic" dimension="0"/>
+<par name="CardInterior" base_type="iconic" dimension="0"/>
+<par name="ChipMask" base_type="iconic" dimension="0"/>
+</oo>
+<ic>
+<par name="IsBrightField" base_type="ctrl" dimension="0"/>
+<par name="EnableEdgeMasking" base_type="ctrl" dimension="0"/>
+<par name="CardBorderMarginPx" base_type="ctrl" dimension="0"/>
+<par name="EdgeMaskDilation" base_type="ctrl" dimension="0"/>
+<par name="BaseEdgeKernel" base_type="ctrl" dimension="0"/>
+<par name="EdgeDeviationThreshold" base_type="ctrl" dimension="0"/>
+<par name="DeviationFilterSize" base_type="ctrl" dimension="0"/>
+<par name="AutoChipMask" base_type="ctrl" dimension="0"/>
+</ic>
+</interface>
+<body>
+<l>rgb1_to_gray (SampleAffined, SGray)</l>
+<l>rgb1_to_gray (CCAffMaster, MGray)</l>
+<l>get_domain (SampleAffined, DomS)</l>
+<l>get_domain (CCAffMaster, DomM)</l>
+<l>threshold (SGray, FgS, 20, 255)</l>
+<l>threshold (MGray, FgM, 20, 255)</l>
+<l>union2 (FgS, FgM, Fg)</l>
+<l>connection (Fg, FgConn)</l>
+<l>fill_up (FgConn, FgFill)</l>
+<l>area_center (FgFill, Areas, Rs, Cs)</l>
+<l>if (|Areas| &gt; 0)</l>
+<l>    tuple_sort_index (Areas, Idx)</l>
+<l>    select_obj (FgFill, MaxObj, Idx[|Idx| - 1] + 1)</l>
+<l>    closing_rectangle1 (MaxObj, CardReg, 35, 35)</l>
+<l>else</l>
+<l>    copy_obj (DomS, CardReg, 1, 1)</l>
+<l>endif</l>
+<l>intersection (DomS, DomM, DomSM)</l>
+<l>intersection (DomSM, CardReg, ValidDom)</l>
+<l>if (CardBorderMarginPx &gt; 0)</l>
+<l>    ErosK := 2 * CardBorderMarginPx + 1</l>
+<l>    erosion_rectangle1 (ValidDom, CardInterior, ErosK, ErosK)</l>
+<l>else</l>
+<l>    copy_obj (ValidDom, CardInterior, 1, 1)</l>
+<l>endif</l>
+<c>*</c>
+<l>if (AutoChipMask)</l>
+<l>    detect_chip_mask (CCAffMaster, ChipMask)</l>
+<l>else</l>
+<l>    gen_empty_region (ChipMask)</l>
+<l>endif</l>
+<c>*</c>
+<l>KDev := max([3, DeviationFilterSize])</l>
+<l>if (KDev % 2 == 0)</l>
+<l>    KDev := KDev + 1</l>
+<l>endif</l>
+<l>deviation_image (CCAffMaster, MDevImg, KDev, KDev)</l>
+<l>rgb1_to_gray (MDevImg, MDevGray)</l>
+<l>if (EnableEdgeMasking)</l>
+<l>    gray_dilation_shape (MDevGray, ImgMax, BaseEdgeKernel, BaseEdgeKernel, 'octagon')</l>
+<l>    scale_image_range (ImgMax, ImgScaled1, 0, 50)</l>
+<l>    threshold (ImgScaled1, EdgeReg, EdgeDeviationThreshold, 255)</l>
+<l>    if (EdgeMaskDilation &gt; 0)</l>
+<l>        D := 2 * EdgeMaskDilation + 1</l>
+<l>        dilation_rectangle1 (EdgeReg, EdgeDil, D, D)</l>
+<l>    else</l>
+<l>        copy_obj (EdgeReg, EdgeDil, 1, 1)</l>
+<l>    endif</l>
+<l>    if (IsBrightField and EdgeMaskDilation &gt; 0)</l>
+<l>        dilation_rectangle1 (EdgeDil, EdgeDil, 3, 3)</l>
+<l>    endif</l>
+<l>else</l>
+<l>    gen_empty_region (EdgeDil)</l>
+<l>endif</l>
+<l>union2 (EdgeDil, ChipMask, EdgeDisplay)</l>
+<l>difference (CardInterior, EdgeDisplay, FlatClean)</l>
+<l>return ()</l>
+</body>
+<docu id="build_edge_and_flat_masks">
+<parameters>
+<parameter id="AutoChipMask"/>
+<parameter id="BaseEdgeKernel"/>
+<parameter id="CCAffMaster"/>
+<parameter id="CardBorderMarginPx"/>
+<parameter id="CardInterior"/>
+<parameter id="ChipMask"/>
+<parameter id="DeviationFilterSize"/>
+<parameter id="EdgeDeviationThreshold"/>
+<parameter id="EdgeDisplay"/>
+<parameter id="EdgeMaskDilation"/>
+<parameter id="EnableEdgeMasking"/>
+<parameter id="FlatClean"/>
+<parameter id="IsBrightField"/>
+<parameter id="MDevGray"/>
+<parameter id="SampleAffined"/>
+</parameters>
+</docu>
+</procedure>
+<procedure name="compute_auto_normal_contrast">
+<interface>
+<io>
+<par name="NormalDiffEval" base_type="iconic" dimension="0"/>
+<par name="NormROI" base_type="iconic" dimension="0"/>
+</io>
+<ic>
+<par name="IsBrightField" base_type="ctrl" dimension="0"/>
+</ic>
+<oc>
+<par name="AutoNormalContrast" base_type="ctrl" dimension="0"/>
+</oc>
+</interface>
+<body>
+<l>area_center (NormROI, AreaROI, R, C)</l>
+<l>if (|AreaROI| == 0 or AreaROI &lt; 64)</l>
+<l>    if (IsBrightField)</l>
+<l>        AutoNormalContrast := 55</l>
+<l>    else</l>
+<l>        AutoNormalContrast := 45</l>
+<l>    endif</l>
+<l>    return ()</l>
+<l>endif</l>
+<l>get_region_points (NormROI, Rows, Cols)</l>
+<l>N := |Rows|</l>
+<l>if (N &gt; 200000)</l>
+<l>    Step := max([1, N / 200000])</l>
+<l>    tuple_gen_sequence (0, N - 1, Step, IdxSeq)</l>
+<l>    RowsS := Rows[IdxSeq]</l>
+<l>    ColsS := Cols[IdxSeq]</l>
+<l>else</l>
+<l>    RowsS := Rows</l>
+<l>    ColsS := Cols</l>
+<l>endif</l>
+<l>get_grayval (NormalDiffEval, RowsS, ColsS, GrayVals)</l>
+<l>tuple_median (GrayVals, Med)</l>
+<l>tuple_abs (GrayVals - Med, AbsDev)</l>
+<l>tuple_median (AbsDev, Mad)</l>
+<l>Sigma := 1.4826 * Mad</l>
+<l>if (IsBrightField)</l>
+<l>    K := 6.5</l>
+<l>    Floor := 55</l>
+<l>else</l>
+<l>    K := 6.0</l>
+<l>    Floor := 45</l>
+<l>endif</l>
+<l>Th := int(round(Med + K * Sigma + 12.0))</l>
+<l>AutoNormalContrast := max([Floor, min([140, Th])])</l>
+<l>return ()</l>
+</body>
+<docu id="compute_auto_normal_contrast">
+<parameters>
+<parameter id="AutoNormalContrast"/>
+<parameter id="IsBrightField"/>
+<parameter id="NormROI"/>
+<parameter id="NormalDiffEval"/>
+</parameters>
+</docu>
+</procedure>
+<procedure name="split_border_frame">
+<interface>
+<io>
+<par name="BorderDef" base_type="iconic" dimension="0"/>
+<par name="CardInterior" base_type="iconic" dimension="0"/>
+</io>
+<oo>
+<par name="BorderSideRects" base_type="iconic" dimension="0"/>
+</oo>
+</interface>
+<body>
+<l>gen_empty_region (BorderSideRects)</l>
+<l>area_center (BorderDef, BArea, BR, BC)</l>
+<l>if (|BArea| == 0 or BArea == 0)</l>
+<l>    return ()</l>
+<l>endif</l>
+<l>smallest_rectangle1 (CardInterior, CR1, CC1, CR2, CC2)</l>
+<l>MidR := 0.5 * (CR1 + CR2)</l>
+<l>MidC := 0.5 * (CC1 + CC2)</l>
+<l>if ((CC2 - CC1) &gt;= (CR2 - CR1))</l>
+<l>    D := 0.5 * (CR2 - CR1)</l>
+<l>    gen_region_polygon_filled (TopPoly, [CR1 - 2.0, CR1 - 2.0, MidR, MidR], [CC1 - 2.0, CC2 + 2.0, CC2 - D, CC1 + D])</l>
+<l>    gen_region_polygon_filled (BotPoly, [MidR, MidR, CR2 + 2.0, CR2 + 2.0], [CC1 + D, CC2 - D, CC2 + 2.0, CC1 - 2.0])</l>
+<l>    gen_region_polygon_filled (LeftPoly, [CR1 - 2.0, MidR, CR2 + 2.0], [CC1 - 2.0, CC1 + D, CC1 - 2.0])</l>
+<l>else</l>
+<l>    D := 0.5 * (CC2 - CC1)</l>
+<l>    gen_region_polygon_filled (TopPoly, [CR1 - 2.0, CR1 - 2.0, CR1 + D], [CC1 - 2.0, CC2 + 2.0, MidC])</l>
+<l>    gen_region_polygon_filled (BotPoly, [CR2 - D, CR2 + 2.0, CR2 + 2.0], [MidC, CC2 + 2.0, CC1 - 2.0])</l>
+<l>    gen_region_polygon_filled (LeftPoly, [CR1 - 2.0, CR1 + D, CR2 - D, CR2 + 2.0], [CC1 - 2.0, MidC, MidC, CC1 - 2.0])</l>
+<l>endif</l>
+<l>intersection (BorderDef, TopPoly, ZTop)</l>
+<l>intersection (BorderDef, BotPoly, ZBotRaw)</l>
+<l>difference (ZBotRaw, ZTop, ZBot)</l>
+<l>intersection (BorderDef, LeftPoly, ZLeftRaw)</l>
+<l>union2 (ZTop, ZBot, ZTB)</l>
+<l>difference (ZLeftRaw, ZTB, ZLeft)</l>
+<l>union2 (ZTB, ZLeft, ZTBL)</l>
+<l>difference (BorderDef, ZTBL, ZRight)</l>
+<l>for SideIdx := 1 to 4 by 1</l>
+<l>    if (SideIdx == 1)</l>
+<l>        copy_obj (ZTop, SideReg, 1, 1)</l>
+<l>    elseif (SideIdx == 2)</l>
+<l>        copy_obj (ZBot, SideReg, 1, 1)</l>
+<l>    elseif (SideIdx == 3)</l>
+<l>        copy_obj (ZLeft, SideReg, 1, 1)</l>
+<l>    else</l>
+<l>        copy_obj (ZRight, SideReg, 1, 1)</l>
+<l>    endif</l>
+<l>    area_center (SideReg, SA, SR, SC)</l>
+<l>    if (|SA| &gt; 0 and SA &gt; 0)</l>
+<l>        connection (SideReg, SideConn)</l>
+<l>        shape_trans (SideConn, SideRect, 'rectangle1')</l>
+<l>        concat_obj (BorderSideRects, SideRect, BorderSideRects)</l>
+<l>    endif</l>
+<l>endfor</l>
+<l>return ()</l>
+</body>
+<docu id="split_border_frame">
+<parameters>
+<parameter id="BorderDef"/>
+<parameter id="BorderSideRects"/>
+<parameter id="CardInterior"/>
+</parameters>
+</docu>
+</procedure>
+</hdevelop>
