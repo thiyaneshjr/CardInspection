@@ -1,0 +1,268 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hdevelop file_version="1.2" halcon_version="26.11.1.0">
+<procedure name="main">
+<interface/>
+<body>
+<l>import '.'</l>
+<l>dev_update_off ()</l>
+<l>dev_get_window (WindowHandle)</l>
+<l>dev_set_draw ('margin')</l>
+<l>list_image_files ('./RawMasterImages', 'default', [], ImageFiles)</l>
+<l>Sample := 'Normal'</l>
+<l>if (Sample == 'Normal')</l>
+<l>    read_image (RawSampleImages, './Projective_Front_TiledImage.bmp')</l>
+<l>else</l>
+<l>    read_image (RawSampleImages, './Front_BF_TiledImage.bmp')</l>
+<l>endif</l>
+<c></c>
+<l>rotate_image(RawSampleImages, SampleImage, 90, 'constant')</l>
+<c></c>
+<c>*SmartCard Border Extraction</c>
+<l>if (Sample == 'Normal')</l>
+<l>    gen_rectangle1 (ROI_0, 5955.37, 112.255, 7984.92, 2624.23)</l>
+<l>    MaxThresh := 40</l>
+<l>else</l>
+<l>    gen_rectangle1 (ROI_0, 6345.18, 5776.89, 8099.27, 8438.96)</l>
+<l>    MaxThresh := 70</l>
+<l>endif</l>
+<c></c>
+<l>reduce_domain(SampleImage, ROI_0, ImageReduced)</l>
+<l>rank_n(ImageReduced, RankImage, 3)</l>
+<l>threshold(RankImage, Region, 0, MaxThresh)</l>
+<l>difference(RankImage, Region, RegionDifference)</l>
+<l>connection(RegionDifference, ConnectedRegions)</l>
+<l>fill_up(ConnectedRegions, RegionFillUp)</l>
+<l>area_center(RegionFillUp, Area, Row1, Column1)</l>
+<l>select_obj(RegionFillUp, ObjectSelected, find(Area,max(Area))+1)</l>
+<l>closing_rectangle1(ObjectSelected, SmartCardRegion, 150, 150)</l>
+<l>region_features(SmartCardRegion, 'row1', rowStart)</l>
+<l>region_features(SmartCardRegion, 'column1', colStart)</l>
+<l>region_features(SmartCardRegion, 'width', width)</l>
+<l>region_features(SmartCardRegion, 'height', height)</l>
+<l>move_region(SmartCardRegion, SmartCardRegionOrigin, -rowStart, -colStart)</l>
+<c>* Tunable starting values (not validated production thresholds).</c>
+<l>EdgeWindow := 5</l>
+<l>NoiseFloor := 5.0</l>
+<l>PaleFloor := 2.5</l>
+<l>DevFloor := 3.0</l>
+<l>MinArea := 10</l>
+<l>read_image(MasterImages, ImageFiles)</l>
+<l>for i := 1 to |ImageFiles| by 1</l>
+<l>    select_obj(MasterImages, CurentMaster, i)</l>
+<l>    scale_image_range(CurentMaster, ImageScaled, 30, 255)</l>
+<c>    </c>
+<l>    gray_erosion_shape(ImageScaled, ImageMin, 1.5, 1.5, 'octagon')</l>
+<l>    mean_image(ImageMin, CurentMaster, 9, 9)</l>
+<l>    StartAng:=90</l>
+<l>    AngleSearchRange:=5</l>
+<l>    rgb1_to_gray(CurentMaster, MasterGray)</l>
+<c>    </c>
+<c>    </c>
+<l>    create_aniso_shape_model(MasterGray, 'auto',\
+                             rad(-AngleSearchRange), rad(StartAng+AngleSearchRange*2), 'auto', \
+                             0.9, 1.1, 'auto',\
+                             0.9, 1.1, 'auto', \
+                             'auto', 'use_polarity', 'auto', 'auto', MasterModelID)</l>
+<l>    find_aniso_shape_model(MasterGray,MasterModelID , \
+                           rad(-AngleSearchRange), rad(AngleSearchRange*4),\
+                           0.9, 1.1, 0.9, 1.1,\
+                           0.5, 1, 0.5, 'least_squares', 0, 0.9,\
+                           mRow, mColumn, mAngle, mScaleR, mScaleC, mScore)</l>
+<l>    if (mRow == [])</l>
+<l>        area_center (MasterGray, Area1, mRow, mColumn)</l>
+<l>        mAngle := 0</l>
+<l>    endif</l>
+<c>    </c>
+<c>    * Create shape model for sample</c>
+<l>    create_aniso_shape_model(MasterGray, 'auto',\
+                             rad(-AngleSearchRange), rad(StartAng+AngleSearchRange*2), 'auto', \
+                             1.1, 1.3, 'auto',\
+                             0.9, 1.1, 'auto', \
+                             'auto', 'use_polarity', 'auto', 'auto', SampleModelID)</l>
+<l>    find_aniso_shape_model (SampleImage, SampleModelID,\
+                            rad(-AngleSearchRange), rad(AngleSearchRange*2), \ 
+                            1.1, 1.3,  0.9, 1.1, \
+                            0.2, 0, 0.5, 'least_squares', 0, 0.7, \
+                            Row, Column, Angle, ScaleR, ScaleC, Score)</l>
+<l>    gen_cross_contour_xld(Cross, Row, Column, 366, Angle)</l>
+<l>*     Column[1] := Column[1]+20</l>
+<l>*     ScaleC[1] := 1.1</l>
+<l>    if(i==1)</l>
+<l>        BorderRow:=Row[0]</l>
+<l>        BorderCol:=Column[0]</l>
+<l>    endif</l>
+<l>    for Index1 := 0 to |Row|-1 by 1</l>
+<l>        vector_angle_to_rigid (mRow[0], mColumn[0], mAngle[0], Row[Index1], Column[Index1], Angle[Index1], HomMat2D)</l>
+<l>        hom_mat2d_scale (HomMat2D, ScaleR[Index1], ScaleC[Index1], Row[Index1], Column[Index1], HomMat2DScale)</l>
+<l>        hom_mat2d_translate(HomMat2DScale,-rowStart+BorderRow-Row[Index1], -colStart+BorderCol-Column[Index1], MasterHomMat2D)</l>
+<l>        hom_mat2d_identity(HomMat2DIdentity)</l>
+<l>        hom_mat2d_translate(HomMat2DIdentity,-rowStart+BorderRow-Row[Index1], -colStart+BorderCol-Column[Index1], SampleHomMat2D)</l>
+<l>        affine_trans_image_size (SampleImage, SampleAffined, SampleHomMat2D,'constant', width, height)        </l>
+<l>        affine_trans_image_size (CurentMaster, MasterAffined, MasterHomMat2D,'constant', width, height)   </l>
+<l>        Color_correction_Linear (SampleAffined, MasterAffined, ColourCorrectedMaster)</l>
+<l>        rgb1_to_gray (ColourCorrectedMaster, MasGrayImage)</l>
+<l>        rgb1_to_gray (SampleAffined, SampleGrayImage)</l>
+<l>        reduce_domain(SampleGrayImage,SmartCardRegionOrigin,ImageReduced1)</l>
+<l>*         optical_flow_mg (ImageReduced1, MasGrayImage, VectorField, 'fdrig', 0.8, 1, 20, 5, 'default_parameters', 'accurate')</l>
+<c>        </c>
+<l>        optical_flow_mg(ImageReduced1, MasGrayImage, VectorField, 'fdrig', 1, 0.8,\
+                        30, 15,\
+                        ['warp_zoom_factor','warp_levels','warp_last_level','mg_solver',\
+                         'mg_cycle_type','mg_levels','mg_cycles','mg_pre_relax',\
+                         'mg_post_relax','mg_inner_iter'],\
+                        [0.5,0,1,'multigrid','v',0,1,1,1,1])</l>
+<l>        decompose3 (ColourCorrectedMaster, Image1, Image2, Image3)</l>
+<l>        unwarp_image_vector_field (Image1, VectorField, ImageUnwarped1)</l>
+<l>        unwarp_image_vector_field (Image2, VectorField, ImageUnwarped2)</l>
+<l>        unwarp_image_vector_field (Image3, VectorField, ImageUnwarped3)</l>
+<l>        compose3 (ImageUnwarped1, ImageUnwarped2, ImageUnwarped3, ColourCorrectedAffinedMaster)</l>
+<l>        copy_image (SampleAffined, DupImage)</l>
+<c>        </c>
+<c>        * Normal Defect Detection</c>
+<l>        Contrast := 60 //Need to get contrast from application direct difference</l>
+<c>        * Gauss - 3 (for mean Image)</c>
+<c>        * Morph - 1.8 (For jitter to handle slight movement)</c>
+<c>        * Off - 0 (For Sub Image)</c>
+<c>        * Mult - 1 (For Sub Image)</c>
+<l>        GenerateInspectionDifference (ColourCorrectedAffinedMaster, SampleAffined, DiffImage, \
+                                      3, 1.8, 0, 1)</l>
+<l>        threshold (DiffImage, TotalPrintInspectionReg, Contrast, 255)</l>
+<c>        </c>
+<c>        * LowContrast Defect Detection</c>
+<c></c>
+<c>        * V8 - Complete replacement block after Color_correction_Linear</c>
+<c>        * Inputs: SampleAffined, ColourCorrectedAffinedMaster, SmartCardRegionOrigin</c>
+<c>        * Intensity scale: 0..255. Existing alignment remains unchanged.</c>
+<l>        EdgeThresholdV6 := 5.0</l>
+<l>        EdgeMaskSizeV6 := 7</l>
+<l>        DevFloor := 1.5</l>
+<l>        NoiseGain := 2.5</l>
+<l>        NoiseWindow := 31</l>
+<l>        MinArea := 10</l>
+<c>        </c>
+<c>        * 1. Full image preparation</c>
+<l>        get_domain (SampleAffined, SampleDomainV8)</l>
+<l>        get_domain (ColourCorrectedAffinedMaster, MasterDomainV8)</l>
+<l>        full_domain (SampleAffined, SampleFullV8)</l>
+<l>        full_domain (ColourCorrectedAffinedMaster, MasterFullV8)</l>
+<l>        bilateral_filter (SampleFullV8, SampleFullV8, SampleAffinedBil, 5, 20, [], [])</l>
+<l>        rgb1_to_gray (SampleAffinedBil, SampleBilGrayV8)</l>
+<l>        rgb1_to_gray (MasterFullV8, MasGrayImage)</l>
+<l>        rgb1_to_gray (SampleFullV8, SampleGrayImage)</l>
+<l>        get_image_type (SampleBilGrayV8, TypeV8)</l>
+<c>        </c>
+<c>        * Deviation Based</c>
+<l>        bilateral_filter(SampleAffined, SampleAffined, SampleAffinedBil, 5, 20, [], [])</l>
+<c>        * Local Intensity variation in master and sample</c>
+<l>        deviation_image(SampleAffinedBil, SDeviation, 5, 5)</l>
+<l>        deviation_image(ColourCorrectedAffinedMaster, MDeviation, 5, 5)</l>
+<l>        gray_dilation_shape(MDeviation, ImageMax, 11.5, 11.5, 'octagon')</l>
+<c>        * Scale master image</c>
+<l>        scale_image_range(ImageMax, ImageScaled1, 0, 50)</l>
+<l>        get_domain (ImageScaled1, MasterImageDomain)</l>
+<l>        erosion_rectangle1 (MasterImageDomain, MasterImageDomainEroded, 71, 71)</l>
+<c>        * Edge Extraction and dilate to take the flat area alone</c>
+<l>        threshold(ImageScaled1, Region1, 20, 255)</l>
+<l>        dilation_rectangle1(Region1, RegionDilation, 11, 3)</l>
+<l>        difference(ImageScaled1, RegionDilation, FlatRegion)</l>
+<l>        difference (ImageScaled1, MasterImageDomainEroded, CardEdgeRegion)</l>
+<l>        concat_obj (FlatRegion, CardEdgeRegion, FlatAndEdgeRegionConcated)</l>
+<l>        union1 (FlatAndEdgeRegionConcated, FlatAndEdgeRegion)</l>
+<l>        reduce_domain(SDeviation, FlatAndEdgeRegion, ImageReduced2)</l>
+<l>        binomial_filter (ImageReduced2, ImageBinomial, 5, 5)</l>
+<l>        scale_image_range(ImageBinomial, ImageScaled2, 0, 25)</l>
+<l>        equ_histo_image_rect(SampleAffined, ImageEquHisto, 'accurate', 51, 51, 0.01)</l>
+<l>        threshold(ImageScaled2, Region2, 40, 255)</l>
+<l>        sub_image(SDeviation, ImageScaled1, ImageAbsDiff, 1,0)</l>
+<l>        connection (Region2, ConnectedRegions1)</l>
+<l>        SamIm:=SampleAffined</l>
+<c>        * Defect Region</c>
+<l>        select_shape (ConnectedRegions1, SelectedRegions, 'area', 'and', 10, 1e9)</l>
+<c>        </c>
+<c>        * Independent V5 circular contrast, unfiltered sample</c>
+<l>        RadiusV5 := [3,5,8,12]</l>
+<l>        hom_mat2d_identity (HomMat2DIdentity)</l>
+<l>        convert_image_type (SampleGrayImage, ImageConverted, 'real')</l>
+<l>        scale_image (ImageConverted, ZeroV5, 0, 0)</l>
+<l>        gen_empty_obj (ResponsesV5)</l>
+<l>        get_image_size (SampleGrayImage, WidthV8, HeightV8)</l>
+<l>        for ScaleIndexV5 := 0 to |RadiusV5|-1 by 1</l>
+<l>            RV5 := RadiusV5[ScaleIndexV5]</l>
+<l>            SigmaV5 := max([1.0,RV5/3.0])</l>
+<l>            derivate_gauss (ImageConverted, CenterV5, SigmaV5, 'none')</l>
+<l>            scale_image (ZeroV5, MinBrightV5, 0, 1.0e6)</l>
+<l>            copy_image (MinBrightV5, SecondBrightV5)</l>
+<l>            copy_image (MinBrightV5, MinDarkV5)</l>
+<l>            copy_image (MinBrightV5, SecondDarkV5)</l>
+<l>            for DirectionV5 := 0 to 7 by 1</l>
+<l>                ThetaV5 := DirectionV5*rad(45)</l>
+<l>                DRV5 := round(RV5*sin(ThetaV5))</l>
+<l>                DCV5 := round(RV5*cos(ThetaV5))</l>
+<l>                hom_mat2d_translate (HomMat2DIdentity, DRV5, DCV5, ShiftV5)</l>
+<l>                affine_trans_image_size (CenterV5, FlankV5, ShiftV5, 'constant', WidthV8, HeightV8)</l>
+<l>                sub_image (CenterV5, FlankV5, BrightV5, 1, 0)</l>
+<l>                scale_image (BrightV5, DarkV5, -1, 0)</l>
+<l>                max_image (MinBrightV5, BrightV5, TempBrightV5)</l>
+<l>                min_image (SecondBrightV5, TempBrightV5, SecondBrightV5)</l>
+<l>                min_image (MinBrightV5, BrightV5, MinBrightV5)</l>
+<l>                max_image (MinDarkV5, DarkV5, TempDarkV5)</l>
+<l>                min_image (SecondDarkV5, TempDarkV5, SecondDarkV5)</l>
+<l>                min_image (MinDarkV5, DarkV5, MinDarkV5)</l>
+<l>            endfor</l>
+<l>            max_image (SecondBrightV5, SecondDarkV5, ScoreV5)</l>
+<l>            max_image (ScoreV5, ZeroV5, ScoreV5)</l>
+<l>            concat_obj (ResponsesV5, ScoreV5, ResponsesV5)</l>
+<l>        endfor</l>
+<l>        select_obj (ResponsesV5, Response3V5, 1)</l>
+<l>        select_obj (ResponsesV5, Response5V5, 2)</l>
+<l>        select_obj (ResponsesV5, Response8V5, 3)</l>
+<l>        select_obj (ResponsesV5, Response12V5, 4)</l>
+<c>        </c>
+<c>        * 8. V5 defect classification</c>
+<l>        threshold (Response3V5, SharpRegionV5, 18.0, 1.0e10)</l>
+<l>        threshold (Response5V5, Medium5V5, 13.0, 1.0e10)</l>
+<l>        threshold (Response8V5, Medium8V5, 4.0, 1.0e10)</l>
+<l>        threshold (Response12V5, Medium12V5, 0.5, 1.0e10)</l>
+<l>        intersection (Medium5V5, Medium8V5, MediumRegionV5)</l>
+<l>        intersection (MediumRegionV5, Medium12V5, MediumRegionV5)</l>
+<l>        threshold (Response5V5, Diffuse5V5, 9.0, 1.0e10)</l>
+<l>        threshold (Response8V5, Diffuse8V5, 7.5, 1.0e10)</l>
+<l>        intersection (Diffuse5V5, Diffuse8V5, DiffuseRegionV5)</l>
+<l>        union2 (SharpRegionV5, MediumRegionV5, WeakRegion)</l>
+<l>        union2 (WeakRegion, DiffuseRegionV5, WeakRegion)</l>
+<c>        </c>
+<c>        * 9. Apply the same flat area only after circular filtering</c>
+<l>        intersection (WeakRegion, FlatRegion, MicroDefects)</l>
+<l>        intersection (WeakRegion, RegionDilation, RejectedMicroEdges)</l>
+<c>        </c>
+<c>        * 10. Combine independent raw detection results</c>
+<l>        union2 (SelectedRegions, MicroDefects, ObjectsConcat)</l>
+<l>        intersection (ObjectsConcat, FlatRegion, ObjectsConcat)</l>
+<l>        connection (ObjectsConcat, DefectRegionsRaw)</l>
+<l>        copy_obj (DefectRegionsRaw, SelectedRegions, 1, -1)</l>
+<c>        </c>
+<c>        * 11. Display dilation only; raw regions remain unchanged</c>
+<l>        dilation_rectangle1 (SelectedRegions, DeviationDisplay, 5, 5)</l>
+<l>        dilation_rectangle1 (MicroDefects, MicroDisplay, 5, 5)</l>
+<l>        intersection (DeviationDisplay, FlatRegion, DeviationDisplay)</l>
+<l>        intersection (MicroDisplay, FlatRegion, MicroDisplay)</l>
+<l>        union2 (DeviationDisplay, MicroDisplay, RegionDilation2)</l>
+<l>        union2 (TotalPrintInspectionReg, RegionDilation2, TotalDefect)</l>
+<c>        * 12. Debug display</c>
+<l>*         dev_display (SampleAffined)</l>
+<l>*         dev_set_draw ('margin')</l>
+<l>*         dev_set_color ('red')</l>
+<l>*         dev_display (DeviationDisplay)</l>
+<l>*         dev_set_color ('green')</l>
+<l>*         dev_display (MicroDisplay)</l>
+<l>        dev_display (SampleAffined)</l>
+<l>        dev_display (TotalDefect)</l>
+<l>        stop ()</l>
+<l>    endfor</l>
+<l>endfor</l>
+</body>
+<docu id="main">
+<parameters/>
+</docu>
+</procedure>
+</hdevelop>

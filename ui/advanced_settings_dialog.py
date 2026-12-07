@@ -93,6 +93,12 @@ class AdvancedSettingsDialog(QDialog):
         self.sp_border_margin = QSpinBox()
         self.sp_border_margin.setRange(0, 150)
         self.sp_border_margin.setSuffix(" px")
+        self.sp_edge_mask_border_margin = QSpinBox()
+        self.sp_edge_mask_border_margin.setRange(0, 250)
+        self.sp_edge_mask_border_margin.setSuffix(" px")
+        self.sp_edge_mask_border_margin.setToolTip(
+            "Inward border erosion (px) from the card edge where artwork edge masking is disabled so outer card-edge / unprint defects stay detectable."
+        )
         self.cb_show_mask = QCheckBox("Show excluded Edge, Chip & Border Mask overlay on viewer")
         self.cb_chip_mask = QCheckBox("Mask EMV Chip / DataMatrix zone")
         self.cb_pers_mask = QCheckBox("Mask aligned personalization text (e.g. CARDHOLDER NAME)")
@@ -115,6 +121,7 @@ class AdvancedSettingsDialog(QDialog):
         roi_form.addRow("Defect Rectangle Size (Dilation):", self.sp_defect_rect_dil)
         roi_form.addRow("Defect Click Zoom Level:", self.sp_defect_zoom)
         roi_form.addRow("Card Border Erosion Margin:", self.sp_border_margin)
+        roi_form.addRow("Edge Mask Border Erosion:", self.sp_edge_mask_border_margin)
         roi_form.addRow("Equalize Image Mask (equ_histo_image_rect):", eq_row)
         roi_form.addRow("", self.cb_show_mask)
         roi_form.addRow("", self.cb_chip_mask)
@@ -257,6 +264,7 @@ class AdvancedSettingsDialog(QDialog):
         self.sp_defect_rect_dil.setValue(p.defect_rect_dilation)
         self.sp_defect_zoom.setValue(p.defect_zoom_level)
         self.sp_border_margin.setValue(p.card_border_margin_px)
+        self.sp_edge_mask_border_margin.setValue(p.edge_mask_border_margin_px)
         self.sp_eq_w.setValue(p.equalize_mask_width)
         self.sp_eq_h.setValue(p.equalize_mask_height)
         self.cb_show_mask.setChecked(p.show_edge_mask)
@@ -296,6 +304,7 @@ class AdvancedSettingsDialog(QDialog):
         defaults = InspectionParameters()
         defaults.normal_print_contrast = self._params.normal_print_contrast
         defaults.defect_contrast = self._params.defect_contrast
+        defaults.bf_defect_contrast = self._params.bf_defect_contrast
         self._load_values(defaults)
 
     def get_parameters(self) -> InspectionParameters:
@@ -308,6 +317,7 @@ class AdvancedSettingsDialog(QDialog):
         p.defect_rect_dilation = self.sp_defect_rect_dil.value()
         p.defect_zoom_level = self.sp_defect_zoom.value()
         p.card_border_margin_px = self.sp_border_margin.value()
+        p.edge_mask_border_margin_px = self.sp_edge_mask_border_margin.value()
         p.equalize_mask_width = self.sp_eq_w.value()
         p.equalize_mask_height = self.sp_eq_h.value()
         p.show_edge_mask = self.cb_show_mask.isChecked()

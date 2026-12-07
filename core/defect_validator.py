@@ -38,7 +38,12 @@ def validate_and_consolidate_defects(
     if n_cands == 0:
         return [], ha.gen_empty_region()
 
-    sens = low_contrast_sensitivity(params.defect_contrast)
+    raw_dev_th = (
+        getattr(params, "bf_defect_contrast", params.defect_contrast)
+        if is_bf
+        else params.defect_contrast
+    )
+    sens = low_contrast_sensitivity(int(raw_dev_th))
     base_cnr = float(params.min_cnr_bf) if is_bf else float(params.min_cnr_dome)
     min_cnr = base_cnr * (0.85 + 0.15 * sens)
     all_def_excl = ha.dilation_circle(closed, 1.5)
@@ -146,8 +151,8 @@ def validate_and_consolidate_defects(
         zr = ha.difference(band_mask, ha.union2(ha.union2(zt, zb), zl))
         return [zt, zb, zl, zr]
 
-    # Build outer card border strip (32 px deep) and 4 disjoint side zones (Top, Bottom, Left, Right)
-    # so 2/3/4-sided border defects never collapse into one full-card bounding rectangle.
+    # Build outer card border strip matching the unmasked edge-cut rim and 4 disjoint side zones
+    # so border defects never merge across sides or into interior card surface defects.
     border_band = ha.gen_empty_region()
     inner_safe = ha.gen_empty_region()
     border_side_zones: List[ha.HObject] = []
@@ -157,11 +162,21 @@ def validate_and_consolidate_defects(
         cr1, cc1, cr2, cc2 = float(cr1_t[0]), float(cc1_t[0]), float(cr2_t[0]), float(cc2_t[0])
         card_w = int(cc2 - cc1 + 1)
         card_h = int(cr2 - cr1 + 1)
-        if card_w > 70 and card_h > 70:
-            inner_safe = ha.erosion_rectangle1(card_interior, 65, 65)
+        band_d = max(28, int(getattr(params, "edge_mask_border_margin_px", 35)))
+        band_k = 2 * band_d + 1
+        if card_w > band_k + 8 and card_h > band_k + 8:
+            inner_safe = ha.erosion_rectangle1(card_interior, band_k, band_k)
             if ha.count_obj(inner_safe) > 0 and sum(ha.area_center(inner_safe)[0] or [0]) > 0:
                 border_band = ha.difference(card_interior, inner_safe)
                 border_side_zones = _make_four_side_zones(cr1, cc1, cr2, cc2, border_band)
+
+    # Outer card-edge cut rim for consolidating white-ink-not-printed edge defects
+    edge_cut_band = ha.gen_empty_region()
+    if card_interior is not None and ha.count_obj(card_interior) > 0:
+        rim_depth = float(max(24, int(getattr(params, "edge_mask_border_margin_px", 28))) + 4)
+        ec_core = ha.erosion_circle(card_interior, rim_depth + 0.5)
+        if ha.count_obj(ec_core) > 0 and sum(ha.area_center(ec_core)[0] or [0]) > 0:
+            edge_cut_band = ha.difference(card_interior, ec_core)
 
     def _split_own_box_frame(reg: ha.HObject) -> List[ha.HObject]:
         a_r, _, _ = ha.area_center(reg)
@@ -192,7 +207,7 @@ def validate_and_consolidate_defects(
         return out_p if out_p else [reg]
 
     def _split_border_frame(obj_reg: ha.HObject) -> List[ha.HObject]:
-        """Split a multi-side L/U/O-shaped border defect into individual side components."""
+        """Split any multi-side border defect or border+surface bridge into individual components."""
         a_chk, _, _ = ha.area_center(obj_reg)
         av = int(a_chk[0]) if a_chk else 0
         r1t, c1t, r2t, c2t = ha.smallest_rectangle1(obj_reg)
@@ -200,13 +215,15 @@ def validate_and_consolidate_defects(
         bht = int(r2t[0]) - int(r1t[0]) + 1
         ref_w = card_w if card_w > 0 else bwt
         ref_h = card_h if card_h > 0 else bht
-        if bwt < 0.35 * ref_w or bht < 0.35 * ref_h:
-            return [obj_reg]
-        if av >= 0.35 * float(bwt * bht):
-            return [obj_reg]
+
         if border_side_zones and ha.count_obj(border_band) > 0:
             ov_b = ha.intersection(obj_reg, border_band)
-            if ha.count_obj(ov_b) > 0 and sum(ha.area_center(ov_b)[0] or [0]) > 0:
+            ov_b_area = int(sum(ha.area_center(ov_b)[0] or [0])) if ha.count_obj(ov_b) > 0 else 0
+            ov_in = ha.intersection(obj_reg, inner_safe) if ha.count_obj(inner_safe) > 0 else ha.gen_empty_region()
+            ov_in_area = int(sum(ha.area_center(ov_in)[0] or [0])) if ha.count_obj(ov_in) > 0 else 0
+            spans_multi = bwt >= 0.20 * ref_w and bht >= 0.20 * ref_h and av < 0.40 * float(bwt * bht)
+            touches_both = ov_b_area >= max(4, int(params.min_defect_area)) and ov_in_area >= max(4, int(params.min_defect_area))
+            if spans_multi or touches_both or ov_b_area > 0:
                 pieces: List[ha.HObject] = []
                 for zone in border_side_zones + [inner_safe]:
                     part = ha.intersection(obj_reg, zone)
@@ -219,13 +236,24 @@ def validate_and_consolidate_defects(
                                 pieces.extend(_split_own_box_frame(sub))
                 if pieces:
                     return pieces
+
+        if bwt < 0.25 * ref_w or bht < 0.25 * ref_h or av >= 0.35 * float(bwt * bht):
+            return [obj_reg]
         return _split_own_box_frame(obj_reg)
 
     has_norm = ha.count_obj(norm_reg) > 0
+    m_dev_near = ha.gray_dilation_rect(pre.m_dev_real, 11, 11)
     eval_objs: List[ha.HObject] = []
     for idx in range(1, n_cands + 1):
         for b_obj in _split_border_frame(ha.select_obj(cands, idx)):
-            if has_norm:
+            is_edge_piece = False
+            if ha.count_obj(edge_cut_band) > 0:
+                ba_t, _, _ = ha.area_center(b_obj)
+                ba_v = int(ba_t[0]) if ba_t else 0
+                ov_ec = ha.intersection(b_obj, edge_cut_band)
+                if ha.count_obj(ov_ec) > 0 and sum(ha.area_center(ov_ec)[0] or [0]) >= 0.75 * max(1, ba_v):
+                    is_edge_piece = True
+            if has_norm and not is_edge_piece:
                 eval_objs.extend(_split_halo_cluster(b_obj))
             else:
                 eval_objs.append(b_obj)
@@ -328,7 +356,7 @@ def validate_and_consolidate_defects(
             if ha.count_obj(norm_reg) > 0
             else 0
         )
-        is_normal_diff = norm_ov >= max(9, int(params.min_defect_area))
+        is_normal_diff = norm_ov >= max(6, int(params.min_defect_area))
         dev_ov = (
             int(ha.area_center(ha.intersection(obj, dev_reg))[0][0])
             if ha.count_obj(dev_reg) > 0
@@ -336,16 +364,24 @@ def validate_and_consolidate_defects(
         )
         is_dev_thresh = dev_ov >= max(1, int(params.min_defect_area))
 
+        ok = False
         if is_normal_diff:
-            nd_mean, _ = ha.intensity(obj, pre.normal_diff_img)
-            eff_contrast = max(eff_contrast, float(nd_mean[0]))
+            nd_mean, _ = ha.intensity(obj, pre.normal_diff_eval)
+            _, nd_max, _ = ha.min_max_gray(obj, pre.normal_diff_eval, 0)
+            nd_val = float(nd_mean[0])
+            nd_pk = float(nd_max[0])
+            eff_contrast = max(eff_contrast, nd_val)
             cnr = max(cnr, eff_contrast / (float(s_bs[0]) + 1.5))
             ok = (
-                area_v >= max(9, int(params.min_defect_area))
-                and cnr >= 1.4
-                and (net_contrast >= 10.0 or area_v >= 35)
+                area_v >= max(6, int(params.min_defect_area))
+                and nd_pk >= float(params.normal_print_contrast)
+                and (
+                    cnr >= 1.2
+                    or nd_val >= max(15.0, 0.75 * float(params.normal_print_contrast))
+                    or area_v >= 25
+                )
             )
-        elif is_dev_thresh:
+        if not ok and is_dev_thresh:
             # Low-Contrast Inspection evaluates strictly on the edge-masked Scaled Deviation image
             # (no direct Master-vs-Sample difference check).
             dv_mean, _ = ha.intensity(obj, pre.dev_scaled_img)
@@ -357,11 +393,49 @@ def validate_and_consolidate_defects(
             dv_std = float(dv_bs[0])
             eff_contrast = round(max(dv_val, dv_pk - dv_bg), 2)
             cnr = max(0.0, (dv_val - dv_bg) / (dv_std + 1.5))
-            ok = (
-                area_v >= max(int(params.min_defect_area), 4 if is_bf else 2)
-                and dv_pk >= float(params.defect_contrast)
-            )
-        elif is_line:
+            in_edge_rim = False
+            if ha.count_obj(edge_cut_band) > 0:
+                ov_ec_d = ha.intersection(obj, edge_cut_band)
+                if ha.count_obj(ov_ec_d) > 0:
+                    in_edge_rim = sum(ha.area_center(ov_ec_d)[0] or [0]) >= 0.60 * max(1, area_v)
+
+            if in_edge_rim:
+                ok = (
+                    area_v >= max(int(params.min_defect_area), 4 if is_bf else 2)
+                    and dv_pk >= float(raw_dev_th)
+                )
+            else:
+                obj_thick = ha.opening_circle(obj, 1.5)
+                thick_area = int(sum(ha.area_center(obj_thick)[0] or [0])) if ha.count_obj(obj_thick) > 0 else 0
+                if thick_area == 0:
+                    near_m_dev = float(ha.intensity(obj, m_dev_near)[0][0])
+                    if near_m_dev >= 4.5 or (max(bw, bh) >= 24 and area_v < 0.14 * float(bw * bh)):
+                        ok = False
+                    elif area_v >= 12:
+                        ok = (
+                            area_v >= max(int(params.min_defect_area), 4 if is_bf else 2)
+                            and dv_pk >= float(raw_dev_th)
+                        )
+                    else:
+                        ok = (
+                            area_v >= max(int(params.min_defect_area), 6)
+                            and dv_pk >= float(raw_dev_th)
+                            and dv_val >= 0.55 * float(raw_dev_th)
+                            and cnr >= 1.8
+                        )
+                elif area_v >= 12:
+                    ok = (
+                        area_v >= max(int(params.min_defect_area), 4 if is_bf else 2)
+                        and dv_pk >= float(raw_dev_th)
+                    )
+                else:
+                    ok = (
+                        area_v >= max(int(params.min_defect_area), 6)
+                        and dv_pk >= float(raw_dev_th)
+                        and dv_val >= 0.55 * float(raw_dev_th)
+                        and cnr >= 1.8
+                    )
+        elif not is_normal_diff and not is_dev_thresh and is_line:
             if rol_ov >= 10:
                 ok = (
                     cnr >= (1.8 if is_bf else 0.65)
@@ -570,8 +644,20 @@ def validate_and_consolidate_defects(
     interior_items: List[Tuple[Tuple[int, int, int, int], DefectRecord]] = []
 
     for obj, rec in validated_items:
-        is_border = False
-        if ha.count_obj(border_band) > 0:
+        ov_ec = 0
+        if ha.count_obj(edge_cut_band) > 0:
+            ov_ec_r = ha.intersection(obj, edge_cut_band)
+            if ha.count_obj(ov_ec_r) > 0:
+                ov_ec = int(sum(ha.area_center(ov_ec_r)[0] or [0]))
+        s_edge_mean = float(ha.intensity(obj, pre.s_real)[0][0]) if ov_ec > 0 else 0.0
+        is_white_edge = ov_ec >= 0.60 * max(1, rec.area_px) and (
+            rec.polarity in ("Light", "Mixed") or s_edge_mean >= 135.0
+        )
+        if is_white_edge:
+            rec.defect_type = "Card Edge Unprint"
+
+        is_border = is_white_edge
+        if not is_border and ha.count_obj(border_band) > 0:
             ov_b = ha.intersection(obj, border_band)
             if ha.count_obj(ov_b) > 0 and sum(ha.area_center(ov_b)[0] or [0]) > 0:
                 is_border = True
@@ -602,8 +688,9 @@ def validate_and_consolidate_defects(
             interior_items.append((rec.bbox_rc, rec))
 
     border_records: List[DefectRecord] = list(border_fallback)
+    border_gap = min(k_merge, 6)
     for z_idx in range(4):
-        border_records.extend(_merge_box_items(border_buckets[z_idx], k_merge))
+        border_records.extend(_merge_box_items(border_buckets[z_idx], border_gap))
     merged_records = _merge_box_items(interior_items, k_merge)
 
     all_records = border_records + merged_records

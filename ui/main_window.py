@@ -574,9 +574,9 @@ class MainWindow(QMainWindow):
             btn.setMenu(menu)
             return btn
 
-        self.btn_load_dome = _make_sample_btn("Load Dome Image", "dome")
-        self.btn_load_bf = _make_sample_btn("Load BF Image", "bf")
-        self.btn_load_scanned = _make_sample_btn("Scanned Sample", "scanned")
+        self.btn_load_dome = _make_sample_btn("Load Dome", "dome")
+        self.btn_load_bf = _make_sample_btn("Load Bright Field", "bf")
+        self.btn_load_scanned = _make_sample_btn("Load Sample", "scanned")
 
         self.btn_prev = QPushButton("← Previous")
         self.btn_prev.setMinimumWidth(96)
@@ -598,10 +598,6 @@ class MainWindow(QMainWindow):
 
         top_row1.addWidget(self.btn_home)
         top_row1.addWidget(self.lbl_job_badge)
-        top_row1.addWidget(self.btn_load_masters)
-        top_row1.addWidget(self.btn_load_dome)
-        top_row1.addWidget(self.btn_load_bf)
-        top_row1.addWidget(self.btn_load_scanned)
         top_row1.addStretch(1)
         top_row1.addWidget(self.btn_prev)
         top_row1.addWidget(self.btn_next)
@@ -676,12 +672,22 @@ class MainWindow(QMainWindow):
         self.lbl_left_header = QLabel("Master Image — No Folder Loaded")
         self.lbl_left_header.setObjectName("PanelHeader")
         self.lbl_left_header.setFixedHeight(26)
+
+        left_load_widget = QWidget()
+        left_load_widget.setFixedHeight(30)
+        left_load_row = QHBoxLayout(left_load_widget)
+        left_load_row.setContentsMargins(0, 0, 0, 0)
+        left_load_row.setSpacing(6)
+        left_load_row.addWidget(self.btn_load_masters)
+        left_load_row.addStretch()
+
         self.viewer_master = SyncedImageViewer()
         self.lbl_left_footer = QLabel("Master 0 of 0")
         self.lbl_left_footer.setObjectName("PanelFooter")
         self.lbl_left_footer.setFixedHeight(20)
 
         left_layout.addWidget(self.lbl_left_header)
+        left_layout.addWidget(left_load_widget)
         left_layout.addWidget(self.viewer_master, stretch=1)
         left_layout.addWidget(self.lbl_left_footer)
 
@@ -725,12 +731,23 @@ class MainWindow(QMainWindow):
         right_hdr_row.addSpacing(12)
         right_hdr_row.addWidget(self.lbl_match_badge)
 
+        right_load_widget = QWidget()
+        right_load_widget.setFixedHeight(30)
+        right_load_row = QHBoxLayout(right_load_widget)
+        right_load_row.setContentsMargins(0, 0, 0, 0)
+        right_load_row.setSpacing(6)
+        right_load_row.addWidget(self.btn_load_dome)
+        right_load_row.addWidget(self.btn_load_bf)
+        right_load_row.addWidget(self.btn_load_scanned)
+        right_load_row.addStretch()
+
         self.viewer_sample = SyncedImageViewer()
         self.lbl_right_footer = QLabel("Load master folder and captured sample images to begin.")
         self.lbl_right_footer.setObjectName("PanelFooter")
         self.lbl_right_footer.setFixedHeight(20)
 
         right_layout.addWidget(right_hdr_widget)
+        right_layout.addWidget(right_load_widget)
         right_layout.addWidget(self.viewer_sample, stretch=1)
         right_layout.addWidget(self.lbl_right_footer)
 
@@ -776,7 +793,7 @@ class MainWindow(QMainWindow):
         norm_col.addLayout(norm_lbl_row)
         norm_col.addLayout(norm_row)
 
-        # Slider 2: Low-Contrast Defect (0..255, default 80)
+        # Slider 2: Low-Contrast Defect (Dome default 30, Bright Field default 70)
         low_col = QVBoxLayout()
         low_col.setSpacing(4)
         low_lbl_row = QHBoxLayout()
@@ -791,20 +808,43 @@ class MainWindow(QMainWindow):
         low_lbl_row.addWidget(low_hint)
         low_lbl_row.addStretch()
 
-        low_row = QHBoxLayout()
+        low_row_dome = QHBoxLayout()
+        lbl_dome_c = QLabel("Dome:")
+        lbl_dome_c.setFixedWidth(74)
+        lbl_dome_c.setStyleSheet("color: #cbd5e1; font-size: 11px;")
         self.slider_contrast = QSlider(Qt.Orientation.Horizontal)
         self.slider_contrast.setRange(0, 255)
         self.slider_contrast.setToolTip(
-            "Threshold (0–255, default 80) on the edge-masked Scaled Deviation Image (scale_image_range min..max -> 0..255)."
+            "Dome / Scanned threshold (0–255, default 30) on the edge-masked Scaled Deviation Image."
         )
         self.spin_contrast = QSpinBox()
         self.spin_contrast.setRange(0, 255)
         self.spin_contrast.setFixedWidth(68)
         self.spin_contrast.setToolTip(self.slider_contrast.toolTip())
-        low_row.addWidget(self.slider_contrast, stretch=1)
-        low_row.addWidget(self.spin_contrast)
+        low_row_dome.addWidget(lbl_dome_c)
+        low_row_dome.addWidget(self.slider_contrast, stretch=1)
+        low_row_dome.addWidget(self.spin_contrast)
+
+        low_row_bf = QHBoxLayout()
+        lbl_bf_c = QLabel("Bright Field:")
+        lbl_bf_c.setFixedWidth(74)
+        lbl_bf_c.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+        self.slider_bf_contrast = QSlider(Qt.Orientation.Horizontal)
+        self.slider_bf_contrast.setRange(0, 255)
+        self.slider_bf_contrast.setToolTip(
+            "Bright Field threshold (0–255, default 70) on the edge-masked Scaled Deviation Image."
+        )
+        self.spin_bf_contrast = QSpinBox()
+        self.spin_bf_contrast.setRange(0, 255)
+        self.spin_bf_contrast.setFixedWidth(68)
+        self.spin_bf_contrast.setToolTip(self.slider_bf_contrast.toolTip())
+        low_row_bf.addWidget(lbl_bf_c)
+        low_row_bf.addWidget(self.slider_bf_contrast, stretch=1)
+        low_row_bf.addWidget(self.spin_bf_contrast)
+
         low_col.addLayout(low_lbl_row)
-        low_col.addLayout(low_row)
+        low_col.addLayout(low_row_dome)
+        low_col.addLayout(low_row_bf)
 
         self.dev_scale_widget = QWidget()
         dev_scale_row = QHBoxLayout(self.dev_scale_widget)
@@ -915,6 +955,8 @@ class MainWindow(QMainWindow):
         self.spin_normal_contrast.valueChanged.connect(self._on_norm_spin_changed)
         self.slider_contrast.valueChanged.connect(self._on_contrast_slider_changed)
         self.spin_contrast.valueChanged.connect(self._on_contrast_spin_changed)
+        self.slider_bf_contrast.valueChanged.connect(self._on_bf_contrast_slider_changed)
+        self.spin_bf_contrast.valueChanged.connect(self._on_bf_contrast_spin_changed)
         self.sp_main_dev_min.valueChanged.connect(self._on_dev_scale_changed)
         self.sp_main_dev_max.valueChanged.connect(self._on_dev_scale_changed)
 
@@ -930,6 +972,8 @@ class MainWindow(QMainWindow):
             self.spin_normal_contrast,
             self.slider_contrast,
             self.spin_contrast,
+            self.slider_bf_contrast,
+            self.spin_bf_contrast,
             self.cb_delta_e,
             self.sp_main_dev_min,
             self.sp_main_dev_max,
@@ -942,10 +986,15 @@ class MainWindow(QMainWindow):
         self.spin_normal_contrast.setEnabled(en_norm)
         self.slider_contrast.setEnabled(en_low)
         self.spin_contrast.setEnabled(en_low)
+        self.slider_bf_contrast.setEnabled(en_low)
+        self.spin_bf_contrast.setEnabled(en_low)
         self.slider_normal_contrast.setValue(int(p.normal_print_contrast))
         self.spin_normal_contrast.setValue(int(p.normal_print_contrast))
         self.slider_contrast.setValue(int(p.defect_contrast))
         self.spin_contrast.setValue(int(p.defect_contrast))
+        bf_c = int(getattr(p, "bf_defect_contrast", 70))
+        self.slider_bf_contrast.setValue(bf_c)
+        self.spin_bf_contrast.setValue(bf_c)
         self.cb_delta_e.setChecked(bool(p.enable_delta_e_diff))
         is_bf = (self._last_lighting if self._active_mode == "diff" else self._active_mode) == "bf"
         smin = float(p.bf_dev_scale_min if is_bf else p.dev_scale_min)
@@ -964,6 +1013,8 @@ class MainWindow(QMainWindow):
             self.spin_normal_contrast,
             self.slider_contrast,
             self.spin_contrast,
+            self.slider_bf_contrast,
+            self.spin_bf_contrast,
             self.cb_delta_e,
             self.sp_main_dev_min,
             self.sp_main_dev_max,
@@ -1011,9 +1062,9 @@ class MainWindow(QMainWindow):
         self._manual_norm_override = False
         self._selected_defect_id = None
         self.btn_load_masters.setText("Load Master")
-        self.btn_load_dome.setText("Load Dome Image")
-        self.btn_load_bf.setText("Load BF Image")
-        self.btn_load_scanned.setText("Scanned Sample")
+        self.btn_load_dome.setText("Load Dome")
+        self.btn_load_bf.setText("Load Bright Field")
+        self.btn_load_scanned.setText("Load Sample")
         self._sync_controls_from_params()
         self._update_job_badge()
         self._update_navigation_buttons()
@@ -1057,9 +1108,9 @@ class MainWindow(QMainWindow):
         n_bf = len(self.engine.bf_paths)
         n_scanned = len(self.engine.scanned_paths)
         self.btn_load_masters.setText(f"Masters Loaded ({n_masters})" if n_masters else "Load Master")
-        self.btn_load_dome.setText(f"Dome Loaded ({n_dome})" if n_dome else "Load Dome Image")
-        self.btn_load_bf.setText(f"BF Loaded ({n_bf})" if n_bf else "Load BF Image")
-        self.btn_load_scanned.setText(f"Scanned Loaded ({n_scanned})" if n_scanned else "Scanned Sample")
+        self.btn_load_dome.setText(f"Dome Loaded ({n_dome})" if n_dome else "Load Dome")
+        self.btn_load_bf.setText(f"BF Loaded ({n_bf})" if n_bf else "Load Bright Field")
+        self.btn_load_scanned.setText(f"Sample Loaded ({n_scanned})" if n_scanned else "Load Sample")
 
         self._current_index = 0
         self._toggle_master_ref = False
@@ -1189,7 +1240,7 @@ class MainWindow(QMainWindow):
             elif mode == "bf":
                 self.btn_load_bf.setText(f"BF Loaded ({len(valid)})")
             else:
-                self.btn_load_scanned.setText(f"Scanned Loaded ({len(valid)})")
+                self.btn_load_scanned.setText(f"Sample Loaded ({len(valid)})")
             self._refresh_right_panel(preserve_view=False)
         except Exception as exc:
             QMessageBox.critical(self, "Load Error", f"Failed to load {label} image:\n{exc}")
@@ -1408,6 +1459,7 @@ class MainWindow(QMainWindow):
         self.btn_mode_diff.setChecked(self._active_mode == "diff")
         self._sync_controls_from_params()
         self._sync_slider_to_active_auto_contrast()
+        self._refresh_left_panel(preserve_view=True)
         self._refresh_right_panel(preserve_view=True)
 
     def _on_delta_e_toggled(self, checked: bool) -> None:
@@ -1488,7 +1540,11 @@ class MainWindow(QMainWindow):
         idx_str = f"{self._current_index + 1:02d}"
         self.lbl_left_header.setText(f"Master Image — {idx_str}  ({mc.master_name})")
         self.lbl_left_footer.setText(f"Master {self._current_index + 1} of {total}")
-        arr = self.engine.get_master_preview(self._current_index)
+        res = self._active_lighting_result()
+        if res is not None and (res.master_raw_aligned_rgb is not None or res.master_aligned_rgb is not None):
+            arr = res.master_raw_aligned_rgb if res.master_raw_aligned_rgb is not None else res.master_aligned_rgb
+        else:
+            arr = self.engine.get_master_preview(self._current_index)
         self.viewer_master.set_image(arr, preserve_view=preserve_view)
 
     def _active_lighting_result(self) -> Optional[LightingInspectionResult]:
@@ -1567,7 +1623,7 @@ class MainWindow(QMainWindow):
             contrast_map = res.scaled_deviation_map
             is_diff_view = True
             contrast_label = "Scaled Dev"
-        elif self._active_mode in ("dome", "bf"):
+        elif self._active_mode in ("dome", "bf", "scanned"):
             if self._toggle_master_ref:
                 self.lbl_right_header.setText(f"{lighting_name} — Colour Corrected Master Reference (Toggled)")
                 img_to_show = res.master_aligned_rgb if res.master_aligned_rgb is not None else res.master_raw_aligned_rgb
@@ -1677,6 +1733,8 @@ class MainWindow(QMainWindow):
         self.engine.params.enable_low_contrast_inspection = bool(checked)
         self.slider_contrast.setEnabled(bool(checked))
         self.spin_contrast.setEnabled(bool(checked))
+        self.slider_bf_contrast.setEnabled(bool(checked))
+        self.spin_bf_contrast.setEnabled(bool(checked))
         self._slider_debounce.start()
 
     def _on_norm_slider_changed(self, val: int) -> None:
@@ -1707,6 +1765,20 @@ class MainWindow(QMainWindow):
         self.slider_contrast.setValue(val)
         self.slider_contrast.blockSignals(False)
         self.engine.params.defect_contrast = val
+        self._slider_debounce.start()
+
+    def _on_bf_contrast_slider_changed(self, val: int) -> None:
+        self.spin_bf_contrast.blockSignals(True)
+        self.spin_bf_contrast.setValue(val)
+        self.spin_bf_contrast.blockSignals(False)
+        self.engine.params.bf_defect_contrast = val
+        self._slider_debounce.start()
+
+    def _on_bf_contrast_spin_changed(self, val: int) -> None:
+        self.slider_bf_contrast.blockSignals(True)
+        self.slider_bf_contrast.setValue(val)
+        self.slider_bf_contrast.blockSignals(False)
+        self.engine.params.bf_defect_contrast = val
         self._slider_debounce.start()
 
     def _on_dev_scale_changed(self, _val: float) -> None:
@@ -1740,6 +1812,7 @@ class MainWindow(QMainWindow):
                 or self.engine.params.enable_low_contrast_inspection != self._saved_job_baseline_params.enable_low_contrast_inspection
                 or self.engine.params.normal_print_contrast != self._saved_job_baseline_params.normal_print_contrast
                 or self.engine.params.defect_contrast != self._saved_job_baseline_params.defect_contrast
+                or self.engine.params.bf_defect_contrast != self._saved_job_baseline_params.bf_defect_contrast
                 or self.engine.params.dev_scale_min != self._saved_job_baseline_params.dev_scale_min
                 or self.engine.params.dev_scale_max != self._saved_job_baseline_params.dev_scale_max
                 or self.engine.params.bf_dev_scale_min != self._saved_job_baseline_params.bf_dev_scale_min
@@ -1756,6 +1829,7 @@ class MainWindow(QMainWindow):
                     self.engine.params.enable_low_contrast_inspection = self._saved_job_baseline_params.enable_low_contrast_inspection
                     self.engine.params.normal_print_contrast = self._saved_job_baseline_params.normal_print_contrast
                     self.engine.params.defect_contrast = self._saved_job_baseline_params.defect_contrast
+                    self.engine.params.bf_defect_contrast = self._saved_job_baseline_params.bf_defect_contrast
                     self.engine.params.dev_scale_min = self._saved_job_baseline_params.dev_scale_min
                     self.engine.params.dev_scale_max = self._saved_job_baseline_params.dev_scale_max
                     self.engine.params.bf_dev_scale_min = self._saved_job_baseline_params.bf_dev_scale_min

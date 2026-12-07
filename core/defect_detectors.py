@@ -250,8 +250,8 @@ def precompute_detector_maps(
         zero_v5,
     )
 
-    # Net sample deviation excess over color-corrected master deviation
-    dev_diff_real = ha.max_image(ha.sub_image(s_dev_real, m_dev_real, 1.0, 0.0), zero_v5)
+    # Pure Sample deviation (no Master difference subtraction) for Low-Contrast Scaled Deviation inspection
+    dev_diff_real = s_dev_real
     if is_bf:
         scale_min = float(getattr(params, "bf_dev_scale_min", 12.0))
         scale_max = max(scale_min + 1.0, float(getattr(params, "bf_dev_scale_max", 85.0)))
@@ -316,12 +316,13 @@ def run_detectors(
         if ha.count_obj(norm_roi) > 0:
             th_norm = max(0.0, min(255.0, float(params.normal_print_contrast)))
             norm_raw = ha.intersection(ha.threshold(pre.normal_diff_eval, th_norm, 255.0), norm_roi)
-            norm_clean = ha.opening_circle(norm_raw, 1.5)
+            # Use 1.0px opening so thin 2-3px card-edge white-unprint strips are preserved while 1px noise drops
+            norm_clean = ha.intersection(ha.closing_circle(ha.opening_circle(norm_raw, 1.0), 1.5), norm_roi)
             norm_regs = ha.select_shape(
                 ha.connection(norm_clean),
                 "area",
                 "and",
-                max(9, min_area),
+                max(6, min_area),
                 1.0e9,
             )
             results["normal_print"] = union_all_regions(norm_regs)
@@ -332,9 +333,41 @@ def run_detectors(
     # 1. Low-Contrast Inspection: strictly threshold the edge-masked Scaled Deviation Image (0..255)
     # No direct Master-vs-Sample difference detectors are run in Low-Contrast mode.
     if params.enable_deviation_detector:
-        th_dev = max(0.0, min(255.0, float(params.defect_contrast)))
+        raw_dev_th = (
+            getattr(params, "bf_defect_contrast", params.defect_contrast)
+            if is_bf
+            else params.defect_contrast
+        )
+        th_dev = max(0.0, min(255.0, float(raw_dev_th)))
         dev_raw = ha.intersection(ha.threshold(pre.dev_scaled_img, th_dev, 255.0), flat_clean)
+        # Suppress 1-2px edge-hugging pseudo slivers immediately adjacent to the excluded edge mask,
+        # while keeping thicker (>=3px) defects and all flat-surface / border-rim defects intact.
+        if card_interior is not None and ha.count_obj(card_interior) > 0:
+            excl_zone = ha.difference(card_interior, flat_clean)
+            if ha.count_obj(excl_zone) > 0 and sum(ha.area_center(excl_zone)[0] or [0]) > 0:
+                edge_halo = ha.intersection(
+                    ha.difference(ha.dilation_circle(excl_zone, 5.5), excl_zone),
+                    flat_clean,
+                )
+                if ha.count_obj(edge_halo) > 0 and sum(ha.area_center(edge_halo)[0] or [0]) > 0:
+                    dev_non_halo = ha.difference(dev_raw, edge_halo)
+                    dev_halo_thick = ha.intersection(
+                        ha.opening_circle(
+                            ha.intersection(dev_raw, ha.dilation_circle(edge_halo, 2.0)),
+                            1.5,
+                        ),
+                        edge_halo,
+                    )
+                    dev_raw = ha.union2(dev_non_halo, dev_halo_thick)
         dev_cl = ha.intersection(ha.closing_circle(dev_raw, 1.5), flat_clean)
+        # Bridge small gaps along the outer card edge rim so white-unprint segments stay contiguous
+        if card_interior is not None and ha.count_obj(card_interior) > 0:
+            rim_depth = float(max(24, int(getattr(params, "edge_mask_border_margin_px", 28))) + 4)
+            edge_core = ha.erosion_circle(card_interior, rim_depth + 0.5)
+            if ha.count_obj(edge_core) > 0 and sum(ha.area_center(edge_core)[0] or [0]) > 0:
+                edge_rim = ha.intersection(ha.difference(card_interior, edge_core), flat_clean)
+                dev_rim = ha.intersection(ha.closing_circle(ha.intersection(dev_raw, edge_rim), 3.5), edge_rim)
+                dev_cl = ha.union2(dev_cl, dev_rim)
         dev_regs = ha.select_shape(
             ha.connection(dev_cl),
             "area",

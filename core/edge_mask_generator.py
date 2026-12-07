@@ -146,6 +146,26 @@ def detect_personalization_mask(
     return out
 
 
+def _adaptive_fg_threshold(gray_img: ha.HObject) -> float:
+    """Compute foreground threshold above dark stage margins from image corners."""
+    arr = ha.himage_as_numpy_array(gray_img)
+    h, w = arr.shape[:2]
+    cw = max(4, min(20, w // 30))
+    ch = max(4, min(20, h // 30))
+    corners = np.concatenate(
+        [
+            arr[:ch, :cw].ravel(),
+            arr[:ch, -cw:].ravel(),
+            arr[-ch:, :cw].ravel(),
+            arr[-ch:, -cw:].ravel(),
+        ]
+    )
+    bg_med = float(np.median(corners)) if corners.size > 0 else 0.0
+    bg_p90 = float(np.percentile(corners, 90)) if corners.size > 0 else 0.0
+    bg_std = float(np.std(corners)) if corners.size > 0 else 0.0
+    return min(95.0, max(20.0, bg_p90 + max(8.0, 2.5 * bg_std))) if (bg_med < 80.0 and bg_std < 25.0) else 20.0
+
+
 def build_edge_and_flat_masks(
     sample_affined: ha.HObject,
     cc_aff_master: ha.HObject,
@@ -169,7 +189,8 @@ def build_edge_and_flat_masks(
         dom_s = ha.get_domain(sample_affined)
         dom_m = ha.get_domain(cc_aff_master)
         dom_area = max(1, int(sum(ha.area_center(dom_s)[0] or [1])))
-        fg_s = ha.opening_circle(ha.threshold(samp_gray, 20, 255), 3.5)
+        th_s = _adaptive_fg_threshold(samp_gray)
+        fg_s = ha.opening_circle(ha.threshold(samp_gray, th_s, 255), 3.5)
         fg_m = ha.threshold(mas_gray, 20, 255)
         fg_s_area = int(sum(ha.area_center(fg_s)[0] or [0]))
         fg_m_area = int(sum(ha.area_center(fg_m)[0] or [0]))
@@ -177,7 +198,9 @@ def build_edge_and_flat_masks(
         fg = fg_s if (fg_s_area >= 0.30 * dom_area and fg_m_area >= 0.95 * dom_area) else ha.union2(fg_s, fg_m)
         fg_fill = ha.fill_up(ha.connection(fg))
         areas, _, _ = ha.area_center(fg_fill)
-        if len(areas) > 0:
+        # On dark-background cards (where bright foreground blobs cover < 70% of frame),
+        # keep the full aligned card domain instead of picking one bright interior ribbon.
+        if len(areas) > 0 and max(areas) >= 0.70 * dom_area:
             card_reg = ha.closing_rectangle1(ha.select_obj(fg_fill, int(np.argmax(areas)) + 1), 35, 35)
         else:
             card_reg = dom_s
@@ -220,10 +243,35 @@ def build_edge_and_flat_masks(
 
         if is_bf and dil_val > 0:
             edge_dil = ha.dilation_rectangle1(edge_dil, 3, 3)
+
+        # Restrict artwork edge masking strictly inside the rounded card contour inset so the
+        # outer card border / rounded corners / edge-cut non-print band stay unmasked.
+        mask_inset = max(0, int(getattr(params, "edge_mask_border_margin_px", 28)))
+        mask_base = card_interior
+        if ha.count_obj(card_interior) > 0:
+            th_s_mask = _adaptive_fg_threshold(samp_gray)
+            fg_s_mask = ha.fill_up(
+                ha.connection(ha.opening_circle(ha.threshold(samp_gray, th_s_mask, 255), 3.5))
+            )
+            s_areas, _, _ = ha.area_center(fg_s_mask)
+            ci_area = max(1, int(sum(ha.area_center(card_interior)[0] or [1])))
+            if len(s_areas) > 0 and max(s_areas) >= 0.75 * ci_area:
+                s_body = ha.select_obj(fg_s_mask, int(np.argmax(s_areas)) + 1)
+                mask_base = ha.intersection(card_interior, s_body)
+
+        if mask_inset > 0 and ha.count_obj(mask_base) > 0:
+            edge_mask_roi = ha.erosion_circle(mask_base, float(mask_inset) + 0.5)
+        else:
+            edge_mask_roi = mask_base
+
+        if ha.count_obj(edge_mask_roi) > 0 and sum(ha.area_center(edge_mask_roi)[0] or [0]) > 0:
+            edge_dil = ha.intersection(edge_dil, edge_mask_roi)
+        else:
+            edge_dil = ha.gen_empty_region()
     else:
         edge_dil = ha.gen_empty_region()
 
-    excl_mask = ha.union2(edge_dil, chip_mask)
+    excl_mask = ha.intersection(ha.union2(edge_dil, chip_mask), card_interior)
     flat_reg = ha.difference(card_interior, excl_mask)
 
     if params.ignore_personalization_text:
@@ -235,8 +283,8 @@ def build_edge_and_flat_masks(
         pers_mask = ha.gen_empty_region()
         flat_clean = flat_reg
 
-    # Build display mask (artwork edges + chip + personalization excluded zone — strictly matches flat_clean)
-    edge_display = ha.union2(excl_mask, pers_mask)
+    # Build display mask (artwork edges + chip + personalization excluded zone — strictly inside card_interior)
+    edge_display = ha.intersection(ha.union2(excl_mask, pers_mask), card_interior)
     return flat_clean, edge_display, m_dev_gray, chip_mask, card_interior, pers_mask
 
 

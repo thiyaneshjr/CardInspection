@@ -27,6 +27,7 @@ DEFECT_COLORS = {
     "Ink Residue": QColor("#eab308"),
     "Ink Bubble": QColor("#ec4899"),
     "Roller Effect": QColor("#38bdf8"),
+    "Card Edge Unprint": QColor("#38bdf8"),
 }
 
 

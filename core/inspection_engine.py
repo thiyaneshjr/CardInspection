@@ -371,6 +371,7 @@ class InspectionEngine:
                 matched_sample_full,
                 match_res,
                 enable_optical_flow=self.params.enable_optical_flow,
+                is_bf=(mode == "bf"),
             )
             align_time = time.perf_counter() - t_align0
 

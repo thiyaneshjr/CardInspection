@@ -13,7 +13,8 @@ class InspectionParameters:
 
     # Primary UI sliders (ONLY these two defect contrast sliders appear on the main UI)
     normal_print_contrast: int = 60        # 0..255; threshold for whole-card direct gray difference
-    defect_contrast: int = 80              # 0..255; threshold on edge-masked scaled deviation image
+    defect_contrast: int = 30              # 0..255; Dome/Scanned threshold on edge-masked scaled deviation image
+    bf_defect_contrast: int = 70           # 0..255; Bright Field threshold on edge-masked scaled deviation image
 
     # Advanced morphological difference & display parameters
     normal_diff_gauss: int = 3             # mean filter size for GenerateInspectionDifference
@@ -26,12 +27,13 @@ class InspectionParameters:
     bf_dev_scale_max: float = 85.0         # scale_image_range max for Bright Field deviation image
     show_edge_mask: bool = False           # visualize excluded master edge/chip/pers mask overlay
     enable_edge_masking: bool = True       # mask out sharp Master artwork edges for low-contrast detectors
-    edge_mask_dilation: int = 2            # 0..25; isotropic additional edge mask dilation radius
+    edge_mask_dilation: int = 4            # 0..25; isotropic additional edge mask dilation radius
 
     # Edge masking & ROI parameters (from reference HALCON script)
-    base_edge_kernel: float = 5.5          # gray_dilation_shape 5.5 x 5.5 octagon (tight edge-only mask)
-    edge_deviation_threshold: float = 35.0 # threshold on 0..50 scaled MDeviation (masks sharp edges only)
-    card_border_margin_px: int = 4         # inward erosion from Master card canvas border (inspects card edges)
+    base_edge_kernel: float = 11.5         # gray_dilation_shape 11.5 x 11.5 octagon (masks artwork edge skirts)
+    edge_deviation_threshold: float = 20.0 # threshold on 0..50 scaled MDeviation (masks sharp edges cleanly)
+    card_border_margin_px: int = 2         # inward erosion from Master card canvas border (inspects card edges)
+    edge_mask_border_margin_px: int = 35   # inward border inset (px) where artwork edge masking is disabled
     auto_chip_mask: bool = False
     ignore_personalization_text: bool = False
 
